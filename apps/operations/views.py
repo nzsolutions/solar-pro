@@ -709,79 +709,8 @@ def maintenance_charts_view(request):
 
 
 # ==========================================
-# 5. LEADS MANAGEMENT
+# 5. REPORTS - LEADS
 # ==========================================
-@admin_required
-def leads_index(request):
-    search = request.GET.get('search', '').strip()
-    status_filter = request.GET.get('status', '').strip()
-
-    qs = Lead.objects.all().order_by('-created_at')
-    if search:
-        qs = qs.filter(client_name__icontains=search) | qs.filter(location__icontains=search)
-    if status_filter:
-        qs = qs.filter(status=status_filter)
-
-    total_leads = Lead.objects.count()
-    new_leads = Lead.objects.filter(status='new').count()
-    in_progress_leads = Lead.objects.filter(status__in=['contacted', 'site_visit_scheduled', 'proposal_sent', 'negotiation']).count()
-    converted_leads = Lead.objects.filter(status='won').count()
-    lost_leads = Lead.objects.filter(status='lost').count()
-
-    return render(request, 'admin/sales/leads.html', {
-        'leads': qs,
-        'data': {
-            'total_leads': total_leads,
-            'new_leads': new_leads,
-            'in_progress_leads': in_progress_leads,
-            'converted_leads': converted_leads,
-            'lost_leads': lost_leads,
-        },
-        'current_search': search,
-        'current_status': status_filter,
-    })
-
-
-@admin_required
-def lead_create(request):
-    employees = Employee.objects.filter(status='active').order_by('name')
-    return render(request, 'admin/sales/addlead.html', {
-        'employees': employees,
-    })
-
-
-@admin_required
-def lead_store(request):
-    if request.method == 'POST':
-        client_name = request.POST.get('client_name', '').strip()
-        phone = request.POST.get('phone', '').strip()
-        email = request.POST.get('email', '').strip()
-        source = request.POST.get('source', 'Online')
-        location = request.POST.get('location', '').strip()
-        system_size = request.POST.get('system_size', 5.0)
-        value = request.POST.get('value', 0)
-        assigned_to = request.POST.get('assigned_to', 'Admin')
-        status = request.POST.get('status', 'new')
-
-        if not client_name or not phone:
-            messages.error(request, 'Client Name and Phone are required.')
-            return redirect('admin_addlead')
-
-        Lead.objects.create(
-            company_id=request.session.get('company_id', 1),
-            client_name=client_name,
-            location=location or None,
-            source=source,
-            system_size=float(system_size) if system_size else 0.0,
-            value=float(value) if value else 0.0,
-            assigned_to=assigned_to,
-            status=status,
-        )
-        messages.success(request, 'Lead created successfully.')
-        return redirect('admin_leads_index')
-    return redirect('admin_addlead')
-
-
 @admin_required
 def lead_report(request):
     from_date = request.GET.get('from', '')

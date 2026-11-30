@@ -297,11 +297,6 @@
         {% route_is 'admin_projects_create' as is_add_proj_active %}
         <li><a href="{% url 'admin_projects_create' %}" class="menu-item {% if is_add_proj_active %}active{% endif %}"><i class="bi bi-plus-lg"></i> Add Project</a></li>
         {% endif %}
-
-        {% if allowedModules is None %}
-        {% route_is 'admin_leads_index,admin_addlead*' as is_leads_active %}
-        <li><a href="{% url 'admin_leads_index' %}" class="menu-item {% if is_leads_active %}active{% endif %}"><i class="bi bi-person-lines-fill"></i> Leads</a></li>
-        {% endif %}
         {% endif %}
 
         <!-- Expenses Section -->
