@@ -431,3 +431,418 @@ class ProjectWizardActivityAssignmentTests(TestCase):
         self.assertEqual(res.status_code, 200)
         proj = Project.objects.get(client_name='No Activity Client')
         self.assertEqual(proj.project_activities.count(), 0)
+
+
+class ProjectActivitiesFilterAndPaginationTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        session = self.client.session
+        session['user_id'] = 1
+        session['is_admin'] = 1
+        session['company_id'] = 1
+        session['name'] = 'Admin'
+        session.save()
+
+        self.site = SiteMaster.objects.create(
+            site_name='Ops Test Site',
+            site_address='Plot 1',
+            company_id=1,
+        )
+        self.emp = Employee.objects.create(
+            name='Ops Tester',
+            app_username='ops.tester',
+            app_password='pwd',
+            email='ops.tester@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+        # Alphabetical order by (project_name, client_name): Alpha Plant comes first, Beta Plant second
+        self.proj_alpha = Project.objects.create(
+            project_name='Alpha Plant',
+            client_name='Client Alpha',
+            site_id=self.site.id,
+            site_manager=self.emp.id,
+            field_staff=[self.emp.id],
+            start_date=date(2026, 1, 1),
+            end_date=date(2035, 12, 31),
+            company_id=1,
+        )
+        self.proj_beta = Project.objects.create(
+            project_name='Beta Plant',
+            client_name='Client Beta',
+            site_id=self.site.id,
+            site_manager=self.emp.id,
+            field_staff=[self.emp.id],
+            start_date=date(2026, 1, 1),
+            end_date=date(2035, 12, 31),
+            company_id=1,
+        )
+
+        self.act_daily = ActivityMaster.objects.create(
+            activity_title='Daily Check',
+            activity_category='Cleaning',
+            default_frequency='Daily',
+            status='active',
+            company_id=1,
+        )
+        self.act_weekly = ActivityMaster.objects.create(
+            activity_title='Weekly Check',
+            activity_category='Inspection',
+            default_frequency='Weekly',
+            status='active',
+            company_id=1,
+        )
+        self.act_monthly = ActivityMaster.objects.create(
+            activity_title='Monthly Check',
+            activity_category='Maintenance',
+            default_frequency='Monthly',
+            status='active',
+            company_id=1,
+        )
+        self.act_quarterly = ActivityMaster.objects.create(
+            activity_title='Quarterly Check',
+            activity_category='Electrical',
+            default_frequency='Quarterly',
+            status='active',
+            company_id=1,
+        )
+        self.act_half_yearly = ActivityMaster.objects.create(
+            activity_title='Half-Yearly Check',
+            activity_category='Safety',
+            default_frequency='Half-Yearly',
+            status='active',
+            company_id=1,
+        )
+        self.act_yearly = ActivityMaster.objects.create(
+            activity_title='Yearly Check',
+            activity_category='Maintenance',
+            default_frequency='Yearly',
+            status='active',
+            company_id=1,
+        )
+
+    def test_frequency_default_date_range_calculations(self):
+        from apps.operations.views import get_frequency_default_date_range
+
+        ref = date(2026, 11, 30)  # Monday, Nov 30, 2026
+
+        # Daily: today through next 6 days (7 calendar days)
+        self.assertEqual(
+            get_frequency_default_date_range('Daily', ref),
+            (date(2026, 11, 30), date(2026, 12, 6)),
+        )
+        # Weekly: current week (Mon Nov 30) + next 7 weeks (8 weeks total -> Sun Jan 24, 2027)
+        self.assertEqual(
+            get_frequency_default_date_range('Weekly', ref),
+            (date(2026, 11, 30), date(2027, 1, 24)),
+        )
+        # Mid-week check (Wed Dec 2, 2026 -> Mon Nov 30 .. Sun Jan 24, 2027)
+        self.assertEqual(
+            get_frequency_default_date_range('Weekly', date(2026, 12, 2)),
+            (date(2026, 11, 30), date(2027, 1, 24)),
+        )
+        # Monthly: current month (Nov 2026) + next 7 months (through Jun 30, 2027)
+        self.assertEqual(
+            get_frequency_default_date_range('Monthly', ref),
+            (date(2026, 11, 1), date(2027, 6, 30)),
+        )
+        # Quarterly: current quarter (Q4 2026: Oct 1) + next 7 quarters (through Sep 30, 2028)
+        self.assertEqual(
+            get_frequency_default_date_range('Quarterly', ref),
+            (date(2026, 10, 1), date(2028, 9, 30)),
+        )
+        # Half-Yearly: current half-year (H2 2026: Jul 1) + next 7 half-years (through Jun 30, 2030)
+        self.assertEqual(
+            get_frequency_default_date_range('Half-Yearly', ref),
+            (date(2026, 7, 1), date(2030, 6, 30)),
+        )
+        # Yearly: current year (2026-01-01) + next 7 years (through 2033-12-31)
+        self.assertEqual(
+            get_frequency_default_date_range('Yearly', ref),
+            (date(2026, 1, 1), date(2033, 12, 31)),
+        )
+
+    def test_default_project_daily_exclusion_of_yesterday_and_empty_projects(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        today = timezone.localdate()
+
+        pa_alpha_daily = ProjectActivity.objects.create(
+            project=self.proj_alpha, activity=self.act_daily, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        pa_alpha_weekly = ProjectActivity.objects.create(
+            project=self.proj_alpha, activity=self.act_weekly, frequency='Weekly', assigned_employee=self.emp, company_id=1
+        )
+        pa_beta_daily = ProjectActivity.objects.create(
+            project=self.proj_beta, activity=self.act_daily, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+
+        inst_yesterday = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha_daily, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=today - timedelta(days=1), frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_today = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha_daily, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=today, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_day6 = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha_daily, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=today + timedelta(days=6), frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_day7 = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha_daily, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=today + timedelta(days=7), frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_weekly_today = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha_weekly, project=self.proj_alpha, activity=self.act_weekly,
+            scheduled_date=today, frequency='Weekly', assigned_employee=self.emp, company_id=1
+        )
+        inst_beta_today = ProjectActivityInstance.objects.create(
+            project_activity=pa_beta_daily, project=self.proj_beta, activity=self.act_daily,
+            scheduled_date=today, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+
+        # Opening page with no parameters selects first project (Alpha Plant), Daily frequency, and leaves date inputs empty
+        res = self.client.get('/admin/project-activities')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.context['filters']['project'], str(self.proj_alpha.id))
+        self.assertEqual(res.context['filters']['frequency'], 'Daily')
+        self.assertEqual(res.context['filters']['from_date'], '')
+        self.assertEqual(res.context['filters']['to_date'], '')
+
+        ids = [i.id for i in res.context['instances']]
+        self.assertEqual(ids, [inst_today.id, inst_day6.id])
+        self.assertNotIn(inst_yesterday.id, ids)
+        self.assertNotIn(inst_day7.id, ids)
+        self.assertNotIn(inst_weekly_today.id, ids)
+        self.assertNotIn(inst_beta_today.id, ids)
+
+        # Verify no Schedule View regression markers and empty default From/To Date inputs
+        html = res.content.decode('utf-8')
+        self.assertIn('id="fromDateInput" class="form-control form-control-sm" value=""', html)
+        self.assertIn('id="toDateInput" class="form-control form-control-sm" value=""', html)
+        self.assertNotIn('Current Week', html)
+        self.assertNotIn('Schedule View:', html)
+
+        # Empty projects state handled gracefully without errors
+        Project.objects.all().delete()
+        empty_res = self.client.get('/admin/project-activities')
+        self.assertEqual(empty_res.status_code, 200)
+        self.assertFalse(empty_res.context['hasProjects'])
+        self.assertIn('No projects available', empty_res.content.decode('utf-8'))
+
+    def test_all_six_frequencies_filtering_and_boundaries(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from apps.operations.views import get_frequency_default_date_range
+
+        today = timezone.localdate()
+
+        specs = [
+            ('Daily', self.act_daily),
+            ('Weekly', self.act_weekly),
+            ('Monthly', self.act_monthly),
+            ('Quarterly', self.act_quarterly),
+            ('Half-Yearly', self.act_half_yearly),
+            ('Yearly', self.act_yearly),
+        ]
+
+        created_by_freq = {}
+        for freq_name, act_obj in specs:
+            pa = ProjectActivity.objects.create(
+                project=self.proj_alpha, activity=act_obj, frequency=freq_name, assigned_employee=self.emp, company_id=1
+            )
+            f_start, f_end = get_frequency_default_date_range(freq_name, today)
+            in_start = ProjectActivityInstance.objects.create(
+                project_activity=pa, project=self.proj_alpha, activity=act_obj,
+                scheduled_date=f_start, frequency=freq_name, assigned_employee=self.emp, company_id=1
+            )
+            in_end = ProjectActivityInstance.objects.create(
+                project_activity=pa, project=self.proj_alpha, activity=act_obj,
+                scheduled_date=f_end, frequency=freq_name, assigned_employee=self.emp, company_id=1
+            )
+            before_out = ProjectActivityInstance.objects.create(
+                project_activity=pa, project=self.proj_alpha, activity=act_obj,
+                scheduled_date=f_start - timedelta(days=1), frequency=freq_name, assigned_employee=self.emp, company_id=1
+            )
+            after_out = ProjectActivityInstance.objects.create(
+                project_activity=pa, project=self.proj_alpha, activity=act_obj,
+                scheduled_date=f_end + timedelta(days=1), frequency=freq_name, assigned_employee=self.emp, company_id=1
+            )
+            created_by_freq[freq_name] = (in_start, in_end, before_out, after_out)
+
+        for freq_name, _ in specs:
+            res = self.client.get(f'/admin/project-activities?project={self.proj_alpha.id}&frequency={freq_name}')
+            self.assertEqual(res.status_code, 200)
+            in_start, in_end, before_out, after_out = created_by_freq[freq_name]
+            ids = [i.id for i in res.context['instances']]
+            self.assertEqual(ids, [in_start.id, in_end.id], f"Boundary mismatch for {freq_name}")
+            self.assertNotIn(before_out.id, ids)
+            self.assertNotIn(after_out.id, ids)
+
+    def test_custom_date_range_validation_and_seven_per_page_pagination(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        pa = ProjectActivity.objects.create(
+            project=self.proj_alpha, activity=self.act_daily, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        # Create 15 Daily instances inside [today, today + 6 days] across multiple activities or dates?
+        # ProjectActivityInstance has unique_together ('project_activity', 'scheduled_date'), so create 3 Daily activities x 5 days = 15 occurrences
+        daily_activities = [self.act_daily]
+        for idx in range(2):
+            daily_activities.append(ActivityMaster.objects.create(
+                activity_title=f'Extra Daily Check {idx + 1}',
+                activity_category='Cleaning',
+                default_frequency='Daily',
+                status='active',
+                company_id=1,
+            ))
+
+        created_ids = []
+        for act_obj in daily_activities:
+            pa_item = ProjectActivity.objects.filter(project=self.proj_alpha, activity=act_obj).first() or ProjectActivity.objects.create(
+                project=self.proj_alpha, activity=act_obj, frequency='Daily', assigned_employee=self.emp, company_id=1
+            )
+            for day_offset in range(5):
+                inst = ProjectActivityInstance.objects.create(
+                    project_activity=pa_item, project=self.proj_alpha, activity=act_obj,
+                    scheduled_date=today + timedelta(days=day_offset), frequency='Daily', assigned_employee=self.emp, company_id=1
+                )
+                created_ids.append(inst.id)
+
+        # Add an older custom-range instance
+        old_inst = ProjectActivityInstance.objects.create(
+            project_activity=pa, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=date(2026, 2, 10), frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+
+        # Page 1: 7 records
+        p1 = self.client.get(f'/admin/project-activities?project={self.proj_alpha.id}&frequency=Daily')
+        self.assertEqual(p1.status_code, 200)
+        self.assertEqual(p1.context['page_obj'].paginator.count, 15)
+        self.assertEqual(p1.context['page_obj'].paginator.num_pages, 3)
+        self.assertEqual(len(p1.context['instances']), 7)
+        self.assertFalse(p1.context['page_obj'].has_previous())
+        self.assertTrue(p1.context['page_obj'].has_next())
+
+        # Page 2: 7 records, filters retained in pagination links
+        p2 = self.client.get(f'/admin/project-activities?page=2&project={self.proj_alpha.id}&frequency=Daily&from_date={today}&to_date={today + timedelta(days=6)}')
+        self.assertEqual(p2.status_code, 200)
+        self.assertEqual(len(p2.context['instances']), 7)
+        self.assertTrue(p2.context['page_obj'].has_previous())
+        self.assertTrue(p2.context['page_obj'].has_next())
+        p2_html = p2.content.decode('utf-8')
+        self.assertIn(
+            f'project={self.proj_alpha.id}&frequency=Daily&from_date={today}&to_date={today + timedelta(days=6)}',
+            p2_html,
+        )
+        self.assertIn('Page 2 of 3', p2_html)
+
+        # Page 3: 1 record, Next disabled
+        p3 = self.client.get(f'/admin/project-activities?page=3&project={self.proj_alpha.id}&frequency=Daily')
+        self.assertEqual(p3.status_code, 200)
+        self.assertEqual(len(p3.context['instances']), 1)
+        self.assertTrue(p3.context['page_obj'].has_previous())
+        self.assertFalse(p3.context['page_obj'].has_next())
+
+        # No duplicates across pages
+        all_paged_ids = [i.id for i in p1.context['instances']] + [i.id for i in p2.context['instances']] + [i.id for i in p3.context['instances']]
+        self.assertEqual(len(all_paged_ids), 15)
+        self.assertEqual(len(set(all_paged_ids)), 15)
+
+        # Custom From/To Date overrides default range
+        custom_res = self.client.get(
+            f'/admin/project-activities?project={self.proj_alpha.id}&frequency=Daily&from_date=2026-02-01&to_date=2026-02-28'
+        )
+        self.assertEqual(custom_res.status_code, 200)
+        self.assertEqual([i.id for i in custom_res.context['instances']], [old_inst.id])
+        self.assertEqual(custom_res.context['filters']['from_date'], '2026-02-01')
+        self.assertEqual(custom_res.context['filters']['to_date'], '2026-02-28')
+
+        # Validation: From Date > To Date returns clear error and empty result
+        bad_res = self.client.get(
+            f'/admin/project-activities?project={self.proj_alpha.id}&frequency=Daily&from_date=2026-03-10&to_date=2026-03-01'
+        )
+        self.assertEqual(bad_res.status_code, 200)
+        self.assertEqual(bad_res.context['dateError'], 'From Date cannot be later than To Date.')
+        self.assertEqual(len(bad_res.context['instances']), 0)
+        self.assertIn('From Date cannot be later than To Date.', bad_res.content.decode('utf-8'))
+
+        # Existing View modal continues working
+        view_res = self.client.get(f'/admin/project-activities/instance/{old_inst.id}')
+        self.assertEqual(view_res.status_code, 200)
+        self.assertIn('Daily Check', view_res.content.decode('utf-8'))
+
+    def test_project_dropdown_enabled_and_preserves_manual_selection(self):
+        import re
+        from django.template.loader import render_to_string
+        from django.utils import timezone
+
+        today = timezone.localdate()
+        pa_alpha = ProjectActivity.objects.create(
+            project=self.proj_alpha, activity=self.act_daily, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        pa_beta = ProjectActivity.objects.create(
+            project=self.proj_beta, activity=self.act_daily, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_alpha = ProjectActivityInstance.objects.create(
+            project_activity=pa_alpha, project=self.proj_alpha, activity=self.act_daily,
+            scheduled_date=today, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+        inst_beta = ProjectActivityInstance.objects.create(
+            project_activity=pa_beta, project=self.proj_beta, activity=self.act_daily,
+            scheduled_date=today, frequency='Daily', assigned_employee=self.emp, company_id=1
+        )
+
+        # Initial load selects first project, lists all projects, and does NOT disable #projectFilterSelect
+        init_res = self.client.get('/admin/project-activities')
+        self.assertEqual(init_res.status_code, 200)
+        init_html = init_res.content.decode('utf-8')
+        select_match = re.search(r'<select[^>]*id="projectFilterSelect"[^>]*>', init_html)
+        self.assertIsNotNone(select_match)
+        self.assertNotIn('disabled', select_match.group(0))
+        self.assertIn(f'<option value="{self.proj_alpha.id}" selected>', init_html)
+        self.assertIn(f'<option value="{self.proj_beta.id}" >', init_html)
+        self.assertEqual([i.id for i in init_res.context['instances']], [inst_alpha.id])
+
+        # Manual switch to second project updates records, retains selected project, preserves frequency & date range
+        beta_res = self.client.get(
+            f'/admin/project-activities?project={self.proj_beta.id}&frequency=Daily&from_date=2026-01-01&to_date=2027-12-31'
+        )
+        self.assertEqual(beta_res.status_code, 200)
+        beta_html = beta_res.content.decode('utf-8')
+        beta_select = re.search(r'<select[^>]*id="projectFilterSelect"[^>]*>', beta_html)
+        self.assertIsNotNone(beta_select)
+        self.assertNotIn('disabled', beta_select.group(0))
+        self.assertEqual(beta_res.context['filters']['project'], str(self.proj_beta.id))
+        self.assertEqual(beta_res.context['filters']['frequency'], 'Daily')
+        self.assertEqual(beta_res.context['filters']['from_date'], '2026-01-01')
+        self.assertEqual(beta_res.context['filters']['to_date'], '2027-12-31')
+        self.assertIn(f'<option value="{self.proj_beta.id}" selected>', beta_html)
+        self.assertEqual([i.id for i in beta_res.context['instances']], [inst_beta.id])
+
+        # Even if template is rendered without legacy hasProjects context key, non-empty projects keep dropdown enabled
+        req = self.client.get('/admin/project-activities').wsgi_request
+        fallback_html = render_to_string(
+            'admin/operation/project_activities.html',
+            {
+                'projects': [self.proj_alpha, self.proj_beta],
+                'activities': [],
+                'employees': [],
+                'frequencyChoices': ['Daily', 'Weekly', 'Monthly', 'Quarterly', 'Half-Yearly', 'Yearly'],
+                'frequencyDefaultRanges': {},
+                'statusChoices': [],
+                'metrics': {'total_instances': 0, 'pending': 0, 'completed': 0, 'exceptions': 0},
+                'page_obj': init_res.context['page_obj'],
+                'instances': [],
+                'flag_details_map': {},
+                'filters': {'project': '', 'frequency': 'Daily', 'from_date': '', 'to_date': '', 'activity': '', 'status': '', 'search': ''},
+            },
+            request=req,
+        )
+        fallback_select = re.search(r'<select[^>]*id="projectFilterSelect"[^>]*>', fallback_html)
+        self.assertIsNotNone(fallback_select)
+        self.assertNotIn('disabled', fallback_select.group(0))
+
