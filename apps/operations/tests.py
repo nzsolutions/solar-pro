@@ -1,15 +1,26 @@
 import json
-from datetime import date
+import os
+import shutil
+import tempfile
+from datetime import date, timedelta
+from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, Client
-from apps.dynamic_forms.models import DynamicForm
+from django.test import TestCase, Client, override_settings
+from django.utils import timezone
+from apps.dynamic_forms.models import DynamicForm, FormSubmission
 from apps.employees.models import Employee
-from apps.masters.models import ActivityMaster, SiteMaster
+from apps.masters.models import (
+    ActivityMaster,
+    ActivityFormConfiguration,
+    ActivityFormPhotoSetting,
+    SiteMaster,
+)
 from apps.operations.activity_service import ProjectActivityService
 from apps.operations.models import (
     Project,
     ProjectActivity,
     ProjectActivityInstance,
+    ProjectActivityPhoto,
 )
 
 
@@ -845,4 +856,638 @@ class ProjectActivitiesFilterAndPaginationTests(TestCase):
         fallback_select = re.search(r'<select[^>]*id="projectFilterSelect"[^>]*>', fallback_html)
         self.assertIsNotNone(fallback_select)
         self.assertNotIn('disabled', fallback_select.group(0))
+
+
+class ActivityBeforeAfterPhotoWorkflowTests(TestCase):
+    def setUp(self):
+        self.media_dir = tempfile.mkdtemp(prefix='solarpro_photo_test_')
+        self.media_override = override_settings(MEDIA_ROOT=self.media_dir)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+        self.addCleanup(lambda: shutil.rmtree(self.media_dir, ignore_errors=True))
+
+        self.api_client = Client()
+
+        self.site = SiteMaster.objects.create(
+            site_name='Photo Test Site',
+            site_address='Plot 42',
+            company_id=1,
+        )
+        self.emp_manager = Employee.objects.create(
+            name='Site Manager User',
+            app_username='sm.photo',
+            app_password='pwd',
+            email='sm.photo@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+        self.emp_a = Employee.objects.create(
+            name='Employee A',
+            app_username='emp.a',
+            app_password='pwd',
+            email='emp.a@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+        self.emp_b = Employee.objects.create(
+            name='Employee B',
+            app_username='emp.b',
+            app_password='pwd',
+            email='emp.b@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+        self.emp_outsider = Employee.objects.create(
+            name='Outsider Employee',
+            app_username='emp.outsider',
+            app_password='pwd',
+            email='emp.outsider@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+
+        self.project = Project.objects.create(
+            project_name='Photo Workflow Plant',
+            client_name='Solar Client',
+            site_id=self.site.id,
+            site_manager=self.emp_manager.id,
+            field_staff=[self.emp_a.id, self.emp_b.id],
+            start_date=date(2026, 1, 1),
+            end_date=date(2026, 12, 31),
+            company_id=1,
+        )
+
+        self.form = DynamicForm.objects.create(
+            company_id=1,
+            form_name='Module Cleaning Form',
+            form_schema={
+                'sections': [{'name': 'Checklist', 'rows': [{'id': 'q1', 'name': 'Clean', 'type': 'yes_no'}]}],
+            },
+            is_active=1,
+        )
+
+        self.activity = ActivityMaster.objects.create(
+            activity_title='Panel Washing',
+            activity_category='Cleaning',
+            default_frequency='Daily',
+            form=self.form,
+            photo_required=True,
+            status='active',
+            company_id=1,
+        )
+
+        self.form_config = ActivityFormConfiguration.objects.create(
+            activity=self.activity,
+            form_title='Panel Washing Form Config',
+            is_active=True,
+            company_id=1,
+        )
+        self.photo_setting = ActivityFormPhotoSetting.objects.create(
+            form_config=self.form_config,
+            enable_photo_capture=True,
+            before_photo_required=True,
+            after_photo_required=True,
+            optional_photo=False,
+        )
+
+        self.project_activity = ProjectActivity.objects.create(
+            project=self.project,
+            activity=self.activity,
+            form=self.form,
+            assigned_employee=self.emp_a,
+            frequency='Daily',
+            company_id=1,
+        )
+
+        self.inst_a = ProjectActivityInstance.objects.create(
+            project_activity=self.project_activity,
+            project=self.project,
+            activity=self.activity,
+            scheduled_date=date(2026, 11, 30),
+            frequency='Daily',
+            assigned_employee=self.emp_a,
+            status='Pending',
+            company_id=1,
+        )
+        self.inst_b = ProjectActivityInstance.objects.create(
+            project_activity=self.project_activity,
+            project=self.project,
+            activity=self.activity,
+            scheduled_date=date(2026, 12, 1),
+            frequency='Daily',
+            assigned_employee=self.emp_b,
+            status='Pending',
+            company_id=1,
+        )
+        self.inst_unassigned = ProjectActivityInstance.objects.create(
+            project_activity=self.project_activity,
+            project=self.project,
+            activity=self.activity,
+            scheduled_date=date(2026, 12, 2),
+            frequency='Daily',
+            assigned_employee=None,
+            status='Pending',
+            company_id=1,
+        )
+
+    def _dummy_photo(self, name='test.jpg', content=b'fake-jpeg-bytes'):
+        return SimpleUploadedFile(name, content, content_type='image/jpeg')
+
+    # --- Authorization Tests ---
+
+    def test_assigned_employee_can_upload_before_and_after_photos(self):
+        res_before = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Before',
+            'latitude': '18.5204',
+            'longitude': '73.8567',
+            'photo': self._dummy_photo('before.jpg'),
+        })
+        self.assertEqual(res_before.status_code, 201)
+        data_before = res_before.json()
+        self.assertTrue(data_before['status'])
+        self.assertTrue(data_before['success'])
+        self.assertEqual(data_before['instance_id'], self.inst_a.id)
+        self.assertEqual(data_before['activity_status'], 'In Progress')
+        self.assertEqual(data_before['photo']['photo_stage'], 'Before')
+        self.assertEqual(data_before['photo']['stage'], 'Before')
+
+        res_after = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'After',
+            'photo': self._dummy_photo('after.jpg'),
+        })
+        self.assertEqual(res_after.status_code, 201)
+        data_after = res_after.json()
+        self.assertEqual(data_after['instance_id'], self.inst_a.id)
+        self.assertEqual(data_after['activity_status'], 'In Progress')
+        self.assertEqual(self.inst_a.photos.count(), 2)
+        self.assertTrue(all(p.instance_id == self.inst_a.id for p in self.inst_a.photos.all()))
+
+    def test_employee_cannot_modify_another_employees_activity(self):
+        # Employee A cannot upload photo to Employee B's activity
+        res_photo = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_b.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('unauth.jpg'),
+        })
+        self.assertEqual(res_photo.status_code, 403)
+        self.assertFalse(res_photo.json()['status'])
+        self.assertEqual(
+            res_photo.json()['error'],
+            'You are not authorized to perform actions on this activity.',
+        )
+        self.assertEqual(self.inst_b.photos.count(), 0)
+        self.inst_b.refresh_from_db()
+        self.assertEqual(self.inst_b.status, 'Pending')
+
+        # Employee A cannot start Employee B's activity
+        res_start = self.api_client.post('/api/start-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_b.id,
+        })
+        self.assertEqual(res_start.status_code, 403)
+        self.inst_b.refresh_from_db()
+        self.assertEqual(self.inst_b.status, 'Pending')
+        self.assertIsNone(self.inst_b.actual_start_time)
+
+        # Employee A cannot submit form on Employee B's activity
+        res_form = self.api_client.post(
+            '/api/submit-activity-form',
+            json.dumps({
+                'emp_id': self.emp_a.id,
+                'instance_id': self.inst_b.id,
+                'submission_data': {'q1': 'Yes'},
+            }),
+            content_type='application/json',
+        )
+        self.assertEqual(res_form.status_code, 403)
+        self.inst_b.refresh_from_db()
+        self.assertIsNone(self.inst_b.form_submission_id)
+
+        # Employee A cannot complete Employee B's activity
+        res_complete = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_b.id,
+            'remarks': 'Hijack attempt',
+        })
+        self.assertEqual(res_complete.status_code, 403)
+        self.inst_b.refresh_from_db()
+        self.assertEqual(self.inst_b.status, 'Pending')
+        self.assertIsNone(self.inst_b.submitted_by_id)
+
+    def test_site_manager_can_act_on_unassigned_activity_but_not_assigned_to_other(self):
+        # Site manager cannot act on activity explicitly assigned to Employee B
+        res_assigned = self.api_client.post('/api/start-activity-instance', {
+            'emp_id': self.emp_manager.id,
+            'instance_id': self.inst_b.id,
+        })
+        self.assertEqual(res_assigned.status_code, 403)
+
+        # Site manager CAN act on unassigned activity in their project
+        res_unassigned = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_manager.id,
+            'instance_id': self.inst_unassigned.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('sm_before.jpg'),
+        })
+        self.assertEqual(res_unassigned.status_code, 201)
+        self.inst_unassigned.refresh_from_db()
+        self.assertEqual(self.inst_unassigned.status, 'In Progress')
+
+    def test_non_project_employee_denied_with_403(self):
+        for target_inst in (self.inst_a, self.inst_unassigned):
+            res_start = self.api_client.post('/api/start-activity-instance', {
+                'emp_id': self.emp_outsider.id,
+                'instance_id': target_inst.id,
+            })
+            self.assertEqual(res_start.status_code, 403)
+
+            res_photo = self.api_client.post('/api/upload-activity-photo', {
+                'emp_id': self.emp_outsider.id,
+                'instance_id': target_inst.id,
+                'photo_stage': 'Before',
+                'photo': self._dummy_photo('outsider.jpg'),
+            })
+            self.assertEqual(res_photo.status_code, 403)
+
+            res_form = self.api_client.post(
+                '/api/submit-activity-form',
+                json.dumps({
+                    'emp_id': self.emp_outsider.id,
+                    'instance_id': target_inst.id,
+                    'submission_data': {'q1': 'No'},
+                }),
+                content_type='application/json',
+            )
+            self.assertEqual(res_form.status_code, 403)
+
+            res_comp = self.api_client.post('/api/complete-activity-instance', {
+                'emp_id': self.emp_outsider.id,
+                'instance_id': target_inst.id,
+            })
+            self.assertEqual(res_comp.status_code, 403)
+
+    def test_session_authenticated_employee_cannot_spoof_employee_id(self):
+        session_client = Client()
+        session = session_client.session
+        session['user_id'] = self.emp_b.id
+        session['is_admin'] = 0
+        session.save()
+
+        # Employee B session sends Employee A's emp_id trying to modify inst_a
+        res = session_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('spoof.jpg'),
+        })
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(self.inst_a.photos.count(), 0)
+
+        # Employee B session matching its own emp_id succeeds on inst_b
+        res_ok = session_client.post('/api/upload-activity-photo', {
+            'employee_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('legit.jpg'),
+        })
+        self.assertEqual(res_ok.status_code, 201)
+
+    # --- Photo Stage Validation, Sequence & Status Transitions ---
+
+    def test_invalid_or_missing_photo_stage_returns_422_without_fallback(self):
+        for bad_stage in ('', 'During', 'Unknown'):
+            payload = {
+                'emp_id': self.emp_a.id,
+                'instance_id': self.inst_a.id,
+                'photo': self._dummy_photo('bad.jpg'),
+            }
+            if bad_stage != '':
+                payload['photo_stage'] = bad_stage
+            res = self.api_client.post('/api/upload-activity-photo', payload)
+            self.assertEqual(res.status_code, 422, f"Expected 422 for stage='{bad_stage}'")
+            self.assertFalse(res.json()['status'])
+
+        self.assertEqual(self.inst_a.photos.count(), 0)
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Pending')
+
+    def test_stage_normalization_accepts_case_variants(self):
+        res_b = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': ' before ',
+            'photo': self._dummy_photo('b.jpg'),
+        })
+        self.assertEqual(res_b.status_code, 201)
+        self.assertEqual(res_b.json()['photo']['photo_stage'], 'Before')
+
+        res_i = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'INTERMEDIATE',
+            'photo': self._dummy_photo('i.jpg'),
+        })
+        self.assertEqual(res_i.status_code, 201)
+        self.assertEqual(res_i.json()['photo']['photo_stage'], 'Intermediate')
+
+    def test_after_and_intermediate_rejected_before_before_photo(self):
+        # After without Before -> 422
+        res_after = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'After',
+            'photo': self._dummy_photo('after_early.jpg'),
+        })
+        self.assertEqual(res_after.status_code, 422)
+        self.assertEqual(
+            res_after.json()['error'],
+            'Before photo must be uploaded before uploading After photo.',
+        )
+
+        # Intermediate without Before -> 422
+        res_inter = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Intermediate',
+            'photo': self._dummy_photo('inter_early.jpg'),
+        })
+        self.assertEqual(res_inter.status_code, 422)
+        self.assertEqual(self.inst_a.photos.count(), 0)
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Pending')
+
+    def test_status_transitions_timestamps_and_intermediate_preservation(self):
+        # 1. Before photo changes Pending -> In Progress and sets actual_start_time
+        self.assertEqual(self.inst_a.status, 'Pending')
+        self.assertIsNone(self.inst_a.actual_start_time)
+
+        res_before = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('before.jpg'),
+        })
+        self.assertEqual(res_before.status_code, 201)
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'In Progress')
+        self.assertIsNotNone(self.inst_a.actual_start_time)
+        start_time_before = self.inst_a.actual_start_time
+
+        # 2. Intermediate photo preserves In Progress and original actual_start_time
+        res_inter = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Intermediate',
+            'photo': self._dummy_photo('inter.jpg'),
+        })
+        self.assertEqual(res_inter.status_code, 201)
+        self.assertEqual(res_inter.json()['instance_id'], self.inst_a.id)
+        self.assertEqual(res_inter.json()['activity_status'], 'In Progress')
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'In Progress')
+        self.assertEqual(self.inst_a.actual_start_time, start_time_before)
+
+        # 3. After photo preserves In Progress and original actual_start_time
+        res_after = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'After',
+            'photo': self._dummy_photo('after.jpg'),
+        })
+        self.assertEqual(res_after.status_code, 201)
+        self.assertEqual(res_after.json()['instance_id'], self.inst_a.id)
+        self.assertEqual(res_after.json()['activity_status'], 'In Progress')
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'In Progress')
+        self.assertEqual(self.inst_a.actual_start_time, start_time_before)
+
+        # 4. If somehow Pending already has a Before photo, Intermediate does NOT move Pending -> In Progress
+        ProjectActivityPhoto.objects.create(
+            instance=self.inst_b,
+            photo_stage='Before',
+            photo_file='activity_photos/seeded_before.jpg',
+            uploaded_by=self.emp_b,
+        )
+        res_b_inter = self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+            'photo_stage': 'Intermediate',
+            'photo': self._dummy_photo('b_inter.jpg'),
+        })
+        self.assertEqual(res_b_inter.status_code, 201)
+        self.assertEqual(res_b_inter.json()['activity_status'], 'Pending')
+        self.inst_b.refresh_from_db()
+        self.assertEqual(self.inst_b.status, 'Pending')
+
+    def test_terminal_states_reject_photo_uploads(self):
+        for terminal_status in ('Completed', 'Unable to Complete', 'Exception Reported', 'Under Review', 'Rejected'):
+            self.inst_a.status = terminal_status
+            self.inst_a.save(update_fields=['status'])
+            res = self.api_client.post('/api/upload-activity-photo', {
+                'emp_id': self.emp_a.id,
+                'instance_id': self.inst_a.id,
+                'photo_stage': 'Before',
+                'photo': self._dummy_photo('terminal.jpg'),
+            })
+            self.assertEqual(res.status_code, 400, f"Expected 400 for status='{terminal_status}'")
+            self.assertEqual(self.inst_a.photos.count(), 0)
+
+    def test_failed_db_photo_create_cleans_up_orphaned_file(self):
+        upload_subdir = os.path.join(self.media_dir, 'activity_photos')
+        with patch('apps.api.views.ProjectActivityPhoto.objects.create', side_effect=RuntimeError('DB failure')):
+            res = self.api_client.post('/api/upload-activity-photo', {
+                'emp_id': self.emp_a.id,
+                'instance_id': self.inst_a.id,
+                'photo_stage': 'Before',
+                'photo': self._dummy_photo('orphan_check.jpg'),
+            })
+        self.assertEqual(res.status_code, 500)
+        files_left = os.listdir(upload_subdir) if os.path.exists(upload_subdir) else []
+        self.assertEqual(files_left, [])
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Pending')
+
+    # --- Completion & Precedence Tests ---
+
+    def test_completion_requires_both_before_and_after_photos_and_succeeds(self):
+        # 1. Missing Before -> 422
+        res_no_photos = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+        })
+        self.assertEqual(res_no_photos.status_code, 422)
+        self.assertIn('Before Photo', res_no_photos.json()['error'])
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Pending')
+        self.assertIsNone(self.inst_a.actual_completion_time)
+
+        # 2. Upload Before only -> status In Progress; completion still fails 422 for missing After
+        self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('before.jpg'),
+        })
+        res_no_after = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+        })
+        self.assertEqual(res_no_after.status_code, 422)
+        self.assertIn('After Photo', res_no_after.json()['error'])
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'In Progress')
+        self.assertIsNone(self.inst_a.actual_completion_time)
+
+        # 3. Upload After -> completion succeeds -> status Completed
+        self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'After',
+            'photo': self._dummy_photo('after.jpg'),
+        })
+        res_done = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'remarks': 'Cleaned all arrays',
+        })
+        self.assertEqual(res_done.status_code, 200)
+        self.assertEqual(res_done.json()['status'], 'Completed')
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Completed')
+        self.assertEqual(self.inst_a.submitted_by_id, self.emp_a.id)
+        self.assertIsNotNone(self.inst_a.submitted_at)
+        self.assertIsNotNone(self.inst_a.actual_completion_time)
+        self.assertEqual(self.inst_a.completion_remarks, 'Cleaned all arrays')
+
+    def test_already_completed_and_terminal_states_cannot_be_completed(self):
+        # Complete legitimately first
+        ProjectActivityPhoto.objects.create(instance=self.inst_a, photo_stage='Before', photo_file='a.jpg')
+        ProjectActivityPhoto.objects.create(instance=self.inst_a, photo_stage='After', photo_file='b.jpg')
+        self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'remarks': 'First completion',
+        })
+        self.inst_a.refresh_from_db()
+        orig_completed_at = self.inst_a.actual_completion_time
+
+        # Repeat complete -> 400 and timestamps/remarks preserved
+        res_repeat = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'remarks': 'Overwrite attempt',
+        })
+        self.assertEqual(res_repeat.status_code, 400)
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.actual_completion_time, orig_completed_at)
+        self.assertEqual(self.inst_a.completion_remarks, 'First completion')
+
+        # Other terminal/exception states -> 400
+        for bad_state in ('Unable to Complete', 'Exception Reported', 'Under Review', 'Rejected'):
+            self.inst_b.status = bad_state
+            self.inst_b.save(update_fields=['status'])
+            res_bad = self.api_client.post('/api/complete-activity-instance', {
+                'emp_id': self.emp_b.id,
+                'instance_id': self.inst_b.id,
+            })
+            self.assertEqual(res_bad.status_code, 400, f"Expected 400 for status='{bad_state}'")
+            self.inst_b.refresh_from_db()
+            self.assertEqual(self.inst_b.status, bad_state)
+
+    def test_enable_photo_capture_false_ignores_stale_required_flags(self):
+        # Even with before_photo_required=True and after_photo_required=True and ActivityMaster.photo_required=True,
+        # enable_photo_capture=False means photo capture is disabled.
+        self.photo_setting.enable_photo_capture = False
+        self.photo_setting.before_photo_required = True
+        self.photo_setting.after_photo_required = True
+        self.photo_setting.save()
+
+        res = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'remarks': 'No photos needed when capture disabled',
+        })
+        self.assertEqual(res.status_code, 200)
+        self.inst_a.refresh_from_db()
+        self.assertEqual(self.inst_a.status, 'Completed')
+
+    def test_dynamic_form_schema_photo_settings_precedence_and_legacy_fallback(self):
+        # Disable ActivityFormConfiguration so Priority 2 (form_schema) takes effect
+        self.form_config.is_active = False
+        self.form_config.save()
+
+        self.form.form_schema = {
+            'photo_settings': {
+                'enable_photo_capture': True,
+                'before_photo_required': True,
+                'after_photo_required': False,
+            },
+            'sections': [],
+        }
+        self.form.save()
+
+        # Missing Before -> 422
+        res_fail = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+        })
+        self.assertEqual(res_fail.status_code, 422)
+
+        # Upload Before only -> succeeds because after_photo_required is False in form_schema
+        self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('b_schema.jpg'),
+        })
+        res_ok = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_a.id,
+            'instance_id': self.inst_a.id,
+        })
+        self.assertEqual(res_ok.status_code, 200)
+
+        # Priority 3: Legacy ActivityMaster.photo_required fallback when no config & no schema photo_settings
+        self.form.form_schema = {'sections': []}
+        self.form.save()
+        self.activity.photo_required = True
+        self.activity.save()
+
+        res_legacy_fail = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+        })
+        self.assertEqual(res_legacy_fail.status_code, 422)
+
+        self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+            'photo_stage': 'Before',
+            'photo': self._dummy_photo('legacy_b.jpg'),
+        })
+        # Still needs After under legacy photo_required=True
+        res_legacy_need_after = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+        })
+        self.assertEqual(res_legacy_need_after.status_code, 422)
+
+        self.api_client.post('/api/upload-activity-photo', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+            'photo_stage': 'After',
+            'photo': self._dummy_photo('legacy_a.jpg'),
+        })
+        res_legacy_ok = self.api_client.post('/api/complete-activity-instance', {
+            'emp_id': self.emp_b.id,
+            'instance_id': self.inst_b.id,
+        })
+        self.assertEqual(res_legacy_ok.status_code, 200)
+        self.inst_b.refresh_from_db()
+        self.assertEqual(self.inst_b.status, 'Completed')
+
 
