@@ -272,10 +272,10 @@
                 <li><a href="{% url 'admin_expense_report_index' %}" class="menu-item {% if is_exp_rep_active %}active{% endif %}"><i class="bi bi-file-earmark-bar-graph"></i> Expense Report</a></li>
                 {% endif %}
 
-                {% if allowedModules is None %}
+                {% comment %} {% if allowedModules is None %}
                 {% route_is 'admin_leads_report*' as is_leads_rep_active %}
                 <li><a href="{% url 'admin_leads_report' %}" class="menu-item {% if is_leads_rep_active %}active{% endif %}"><i class="bi bi-funnel"></i> Leads Report</a></li>
-                {% endif %}
+                {% endif %} {% endcomment %}
             </ul>
         </li>
         {% endif %}
@@ -298,10 +298,10 @@
         <li><a href="{% url 'admin_projects_create' %}" class="menu-item {% if is_add_proj_active %}active{% endif %}"><i class="bi bi-plus-lg"></i> Add Project</a></li>
         {% endif %}
 
-        {% if allowedModules is None %}
+        {% comment %} {% if allowedModules is None %}
         {% route_is 'admin_leads_index,admin_addlead*' as is_leads_active %}
         <li><a href="{% url 'admin_leads_index' %}" class="menu-item {% if is_leads_active %}active{% endif %}"><i class="bi bi-person-lines-fill"></i> Leads</a></li>
-        {% endif %}
+        {% endif %} {% endcomment %}
         {% endif %}
 
         <!-- Expenses Section -->
