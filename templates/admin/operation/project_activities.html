@@ -133,24 +133,45 @@
 
 <!-- Filter Section -->
 <div class="filter-card">
-    <!-- Existing Search Filter: Completely Preserved -->
-    <form method="GET" action="{% url 'admin_project_activities_index' %}" class="row g-2 align-items-end">
-        <div class="col-md-3">
+    <div id="dateErrorAlert" class="alert alert-danger py-2 px-3 small mb-3 {% if not dateError %}d-none{% endif %}" role="alert">
+        <i class="bi bi-exclamation-triangle-fill me-1"></i>
+        <span id="dateErrorText">{{ dateError }}</span>
+    </div>
+
+    <form method="GET" action="{% url 'admin_project_activities_index' %}" id="activityFilterForm" class="row g-2 align-items-end">
+        <div class="col-lg-3 col-md-4 col-sm-6">
             <label class="form-label small fw-bold mb-1">Search</label>
             <input type="text" name="search" class="form-control form-control-sm" placeholder="Activity, project, staff..." value="{{ filters.search }}">
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-bold mb-1">Project</label>
-            <select name="project" class="form-select form-select-sm">
-                <option value="">All Projects</option>
+        <div class="col-lg-3 col-md-4 col-sm-6">
+            <label class="form-label small fw-bold mb-1" for="projectFilterSelect">Project</label>
+            <select name="project" id="projectFilterSelect" class="form-select form-select-sm" {% if not projects %}disabled{% endif %}>
                 {% for p in projects %}
                     <option value="{{ p.id }}" {% if filters.project == p.id|stringformat:"s" %}selected{% endif %}>
                         {{ p.project_name|default:p.client_name }}
                     </option>
+                {% empty %}
+                    <option value="">No Projects Available</option>
                 {% endfor %}
             </select>
         </div>
-        <div class="col-md-2">
+        <div class="col-lg-2 col-md-4 col-sm-6">
+            <label class="form-label small fw-bold mb-1" for="frequencyFilterSelect">Frequency</label>
+            <select name="frequency" id="frequencyFilterSelect" class="form-select form-select-sm">
+                {% for f in frequencyChoices %}
+                    <option value="{{ f }}" {% if filters.frequency == f %}selected{% endif %}>{{ f }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <div class="col-lg-2 col-md-3 col-sm-6">
+            <label class="form-label small fw-bold mb-1" for="fromDateInput">From Date</label>
+            <input type="date" name="from_date" id="fromDateInput" class="form-control form-control-sm" value="{{ filters.from_date }}">
+        </div>
+        <div class="col-lg-2 col-md-3 col-sm-6">
+            <label class="form-label small fw-bold mb-1" for="toDateInput">To Date</label>
+            <input type="date" name="to_date" id="toDateInput" class="form-control form-control-sm" value="{{ filters.to_date }}">
+        </div>
+        <div class="col-lg-3 col-md-3 col-sm-6">
             <label class="form-label small fw-bold mb-1">Activity</label>
             <select name="activity" class="form-select form-select-sm">
                 <option value="">All Activities</option>
@@ -161,16 +182,7 @@
                 {% endfor %}
             </select>
         </div>
-        <div class="col-md-2">
-            <label class="form-label small fw-bold mb-1">Frequency</label>
-            <select name="frequency" class="form-select form-select-sm">
-                <option value="">All Frequencies</option>
-                {% for f in frequencyChoices %}
-                    <option value="{{ f }}" {% if filters.frequency == f %}selected{% endif %}>{{ f }}</option>
-                {% endfor %}
-            </select>
-        </div>
-        <div class="col-md-2">
+        <div class="col-lg-2 col-md-3 col-sm-6">
             <label class="form-label small fw-bold mb-1">Status</label>
             <select name="status" class="form-select form-select-sm">
                 <option value="">All Statuses</option>
@@ -179,13 +191,21 @@
                 {% endfor %}
             </select>
         </div>
-        <div class="col-md-1 d-flex gap-1">
+        <div class="col-lg-2 col-md-4 col-sm-6 d-flex gap-1">
             <button type="submit" class="btn btn-sm text-white w-100" style="background-color: var(--accent-orange); font-weight: 500;">
                 <i class="bi bi-funnel"></i> Filter
             </button>
             <a href="{% url 'admin_project_activities_index' %}" class="btn btn-sm btn-outline-secondary" title="Reset Filters">
                 <i class="bi bi-arrow-counterclockwise"></i>
             </a>
+        </div>
+        <div class="col-lg-5 col-md-8 col-sm-12 text-lg-end">
+            {% if filters.from_date or filters.to_date %}
+                <span class="badge bg-light text-secondary border px-2 py-1" style="font-size: 0.78rem;">
+                    <i class="bi bi-calendar-range me-1"></i>
+                    Active Range: {{ filters.from_date|default:"—" }} to {{ filters.to_date|default:"—" }}
+                </span>
+            {% endif %}
         </div>
     </form>
 </div>
@@ -276,7 +296,14 @@
                             <span class="status-badge status-rejected">{{ inst.status }}</span>
                         {% endif %}
                     </td>
-                    <td class="text-end">
+                    <td class="text-end text-nowrap">
+                        {% if inst.flag_count > 0 %}
+                            <button type="button" class="btn btn-sm btn-danger me-1 view-flag-details-btn"
+                                    data-id="{{ inst.id }}"
+                                    title="View {{ inst.flag_count }} Flagged Checkpoint(s)">
+                                <i class="bi bi-flag-fill me-1"></i> Flag {{ inst.flag_count }}
+                            </button>
+                        {% endif %}
                         <button type="button" class="btn btn-sm btn-outline-secondary view-instance-btn"
                                 data-id="{{ inst.id }}"
                                 title="View Instance Details & Submissions">
@@ -288,7 +315,13 @@
                 <tr>
                     <td colspan="10" class="text-center py-5 text-muted">
                         <i class="bi bi-calendar-x fs-2 d-block mb-2 text-secondary"></i>
-                        No project activity occurrences found matching the selected filters.
+                        {% if not projects %}
+                            No projects available. Create a project to view scheduled activities.
+                        {% elif dateError %}
+                            {{ dateError }}
+                        {% else %}
+                            No project activity occurrences found matching the selected project, frequency, and date range.
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}
@@ -296,17 +329,18 @@
         </table>
     </div>
 
-    <!-- Server-Side Pagination Controls -->
-    {% if page_obj.has_other_pages %}
-    <div class="d-flex justify-content-between align-items-center mt-3 pt-3 border-top">
+    <!-- Server-Side Pagination Controls (7 per page) -->
+    {% if page_obj.paginator.count > 0 %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mt-3 pt-3 border-top">
         <div class="text-muted small">
             Showing {{ page_obj.start_index }} to {{ page_obj.end_index }} of {{ page_obj.paginator.count }} occurrences
+            &bull; Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
         </div>
         <nav aria-label="Project activity pagination">
             <ul class="pagination pagination-sm mb-0">
                 {% if page_obj.has_previous %}
                     <li class="page-item">
-                        <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if filters.search %}&search={{ filters.search }}{% endif %}{% if filters.project %}&project={{ filters.project }}{% endif %}{% if filters.activity %}&activity={{ filters.activity }}{% endif %}{% if filters.frequency %}&frequency={{ filters.frequency }}{% endif %}{% if filters.status %}&status={{ filters.status }}{% endif %}">
+                        <a class="page-link" href="?page={{ page_obj.previous_page_number }}&project={{ filters.project|urlencode }}&frequency={{ filters.frequency|urlencode }}&from_date={{ filters.from_date|urlencode }}&to_date={{ filters.to_date|urlencode }}{% if filters.search %}&search={{ filters.search|urlencode }}{% endif %}{% if filters.activity %}&activity={{ filters.activity|urlencode }}{% endif %}{% if filters.employee %}&employee={{ filters.employee|urlencode }}{% endif %}{% if filters.status %}&status={{ filters.status|urlencode }}{% endif %}">
                             <i class="bi bi-chevron-left"></i> Previous
                         </a>
                     </li>
@@ -319,14 +353,14 @@
                         <li class="page-item active"><span class="page-link" style="background-color: var(--accent-orange); border-color: var(--accent-orange);">{{ p }}</span></li>
                     {% elif p >= page_obj.number|add:"-2" and p <= page_obj.number|add:"2" %}
                         <li class="page-item">
-                            <a class="page-link" href="?page={{ p }}{% if filters.search %}&search={{ filters.search }}{% endif %}{% if filters.project %}&project={{ filters.project }}{% endif %}{% if filters.activity %}&activity={{ filters.activity }}{% endif %}{% if filters.frequency %}&frequency={{ filters.frequency }}{% endif %}{% if filters.status %}&status={{ filters.status }}{% endif %}">{{ p }}</a>
+                            <a class="page-link" href="?page={{ p }}&project={{ filters.project|urlencode }}&frequency={{ filters.frequency|urlencode }}&from_date={{ filters.from_date|urlencode }}&to_date={{ filters.to_date|urlencode }}{% if filters.search %}&search={{ filters.search|urlencode }}{% endif %}{% if filters.activity %}&activity={{ filters.activity|urlencode }}{% endif %}{% if filters.employee %}&employee={{ filters.employee|urlencode }}{% endif %}{% if filters.status %}&status={{ filters.status|urlencode }}{% endif %}">{{ p }}</a>
                         </li>
                     {% endif %}
                 {% endfor %}
 
                 {% if page_obj.has_next %}
                     <li class="page-item">
-                        <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if filters.search %}&search={{ filters.search }}{% endif %}{% if filters.project %}&project={{ filters.project }}{% endif %}{% if filters.activity %}&activity={{ filters.activity }}{% endif %}{% if filters.frequency %}&frequency={{ filters.frequency }}{% endif %}{% if filters.status %}&status={{ filters.status }}{% endif %}">
+                        <a class="page-link" href="?page={{ page_obj.next_page_number }}&project={{ filters.project|urlencode }}&frequency={{ filters.frequency|urlencode }}&from_date={{ filters.from_date|urlencode }}&to_date={{ filters.to_date|urlencode }}{% if filters.search %}&search={{ filters.search|urlencode }}{% endif %}{% if filters.activity %}&activity={{ filters.activity|urlencode }}{% endif %}{% if filters.employee %}&employee={{ filters.employee|urlencode }}{% endif %}{% if filters.status %}&status={{ filters.status|urlencode }}{% endif %}">
                             Next <i class="bi bi-chevron-right"></i>
                         </a>
                     </li>
@@ -351,11 +385,111 @@
     </div>
 </div>
 
+<!-- Flag Details Modal Container -->
+<div class="modal fade" id="flagDetailsModal" tabindex="-1" aria-labelledby="flagDetailsModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header border-bottom py-3" style="background-color: #FEF2F2;">
+                <h5 class="modal-title fw-bold text-danger d-flex align-items-center gap-2" id="flagDetailsModalLabel">
+                    <i class="bi bi-flag-fill text-danger"></i> Flagged Checkpoint Details
+                </h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body p-4" id="flagDetailsModalBody"></div>
+            <div class="modal-footer border-top py-2">
+                <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+{{ flag_details_map|json_script:"flagDetailsData" }}
+{{ frequencyDefaultRanges|json_script:"frequencyDefaultRangesData" }}
+
 {% endblock %}
 
 {% block extra_scripts %}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
+    var filterForm = document.getElementById('activityFilterForm');
+    var projectSelect = document.getElementById('projectFilterSelect');
+    var frequencySelect = document.getElementById('frequencyFilterSelect');
+    var fromDateInput = document.getElementById('fromDateInput');
+    var toDateInput = document.getElementById('toDateInput');
+    var dateErrorAlert = document.getElementById('dateErrorAlert');
+    var dateErrorText = document.getElementById('dateErrorText');
+    var rangesEl = document.getElementById('frequencyDefaultRangesData');
+    var defaultRanges = {};
+    var customDateEdited = false;
+
+    if (rangesEl) {
+        try {
+            defaultRanges = JSON.parse(rangesEl.textContent || '{}') || {};
+        } catch (e) {
+            defaultRanges = {};
+        }
+    }
+
+    function showDateError(msg) {
+        if (!dateErrorAlert || !dateErrorText) return;
+        if (msg) {
+            dateErrorText.textContent = msg;
+            dateErrorAlert.classList.remove('d-none');
+        } else {
+            dateErrorText.textContent = '';
+            dateErrorAlert.classList.add('d-none');
+        }
+    }
+
+    if (fromDateInput) {
+        fromDateInput.addEventListener('change', function () {
+            customDateEdited = true;
+            if (!toDateInput || !toDateInput.value || fromDateInput.value <= toDateInput.value) {
+                showDateError('');
+            }
+        });
+    }
+
+    if (toDateInput) {
+        toDateInput.addEventListener('change', function () {
+            customDateEdited = true;
+            if (!fromDateInput || !fromDateInput.value || fromDateInput.value <= toDateInput.value) {
+                showDateError('');
+            }
+        });
+    }
+
+    if (frequencySelect && filterForm) {
+        frequencySelect.addEventListener('change', function () {
+            if (!customDateEdited) {
+                showDateError('');
+                filterForm.submit();
+            }
+        });
+    }
+
+    if (projectSelect && filterForm) {
+        projectSelect.addEventListener('change', function () {
+            if (fromDateInput && toDateInput && fromDateInput.value && toDateInput.value && fromDateInput.value > toDateInput.value) {
+                showDateError('From Date cannot be later than To Date.');
+                return;
+            }
+            showDateError('');
+            filterForm.submit();
+        });
+    }
+
+    if (filterForm) {
+        filterForm.addEventListener('submit', function (e) {
+            var fVal = fromDateInput ? fromDateInput.value : '';
+            var tVal = toDateInput ? toDateInput.value : '';
+            if (fVal && tVal && fVal > tVal) {
+                e.preventDefault();
+                showDateError('From Date cannot be later than To Date.');
+            }
+        });
+    }
+
     var modalEl = document.getElementById('activityDetailModal');
     var modalInstance = new bootstrap.Modal(modalEl);
     var contentEl = document.getElementById('activityModalContent');
@@ -374,6 +508,102 @@ document.addEventListener('DOMContentLoaded', function () {
                 .catch(function () {
                     contentEl.innerHTML = '<div class="modal-body p-4 text-center text-danger"><i class="bi bi-exclamation-circle fs-3 d-block mb-2"></i>Failed to load instance details.</div>';
                 });
+        });
+    });
+
+    var flagModalEl = document.getElementById('flagDetailsModal');
+    var flagModalInstance = new bootstrap.Modal(flagModalEl);
+    var flagBodyEl = document.getElementById('flagDetailsModalBody');
+    var flagDataEl = document.getElementById('flagDetailsData');
+    var flagDetailsMap = {};
+    if (flagDataEl) {
+        try {
+            flagDetailsMap = JSON.parse(flagDataEl.textContent || '{}') || {};
+        } catch (e) {
+            flagDetailsMap = {};
+        }
+    }
+
+    function esc(val) {
+        return String(val == null ? '' : val)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    document.querySelectorAll('.view-flag-details-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var instId = btn.dataset.id;
+            var info = flagDetailsMap[String(instId)];
+            if (!info || !Array.isArray(info.rows) || info.rows.length === 0) {
+                flagBodyEl.innerHTML = '<div class="p-4 text-center text-muted">No flagged checkpoints found for this activity.</div>';
+                flagModalInstance.show();
+                return;
+            }
+
+            var rowsHtml = info.rows.map(function (row, idx) {
+                return '<tr>' +
+                    '<td class="text-muted text-center">' + esc(row.sr_no || (idx + 1)) + '</td>' +
+                    '<td>' + esc(row.section || '—') + '</td>' +
+                    '<td class="fw-semibold text-dark">' + esc(row.checkpoint || '—') + '</td>' +
+                    '<td class="text-center"><span class="badge bg-light text-secondary border">' + esc(row.check_type_label || row.check_type || '—') + '</span></td>' +
+                    '<td class="text-center">' + esc(row.unit || '—') + '</td>' +
+                    '<td class="text-center fw-semibold text-dark">' + esc(row.admin_flag_value || '—') + '</td>' +
+                    '<td class="text-center text-muted fw-semibold">' + esc(row.condition || '—') + '</td>' +
+                    '<td class="text-center"><span class="badge bg-danger-subtle text-danger border border-danger-subtle px-2 py-1">' + esc(row.employee_value || '—') + '</span></td>' +
+                    '<td class="text-center"><span class="badge bg-danger">' + esc(row.status || 'Flag Triggered') + '</span></td>' +
+                '</tr>';
+            }).join('');
+
+            flagBodyEl.innerHTML =
+                '<div class="row g-3 mb-4 p-3 rounded" style="background-color: #F8FAFC; border: 1px solid #E2E8F0;">' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Project Name</small>' +
+                        '<span class="fw-bold text-dark">' + esc(info.project_name) + '</span>' +
+                    '</div>' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Activity Name</small>' +
+                        '<span class="fw-bold text-dark">' + esc(info.activity_name) + '</span>' +
+                    '</div>' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Activity Occurrence / Scheduled Date</small>' +
+                        '<span class="fw-bold text-dark">' + esc(info.scheduled_date) + '</span>' +
+                    '</div>' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Employee Name</small>' +
+                        '<span class="fw-bold text-dark">' + esc(info.employee_name) + '</span>' +
+                    '</div>' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Submission Date and Time</small>' +
+                        '<span class="fw-bold text-dark">' + esc(info.submission_datetime) + '</span>' +
+                    '</div>' +
+                    '<div class="col-sm-6 col-md-4">' +
+                        '<small class="text-muted d-block fw-semibold mb-1">Total Flagged Checkpoints</small>' +
+                        '<span class="badge bg-danger rounded-pill fs-6 px-3 py-1">' + esc(info.total_flagged) + '</span>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="table-responsive border rounded">' +
+                    '<table class="table table-hover table-sm align-middle mb-0">' +
+                        '<thead class="table-light">' +
+                            '<tr style="font-size: 0.78rem; text-transform: uppercase;">' +
+                                '<th class="text-center" style="width: 60px;">Sr. No.</th>' +
+                                '<th>Section</th>' +
+                                '<th>Checkpoint</th>' +
+                                '<th class="text-center">Check Type</th>' +
+                                '<th class="text-center">Unit</th>' +
+                                '<th class="text-center">Admin Flag Value</th>' +
+                                '<th class="text-center">Condition</th>' +
+                                '<th class="text-center">Employee Value</th>' +
+                                '<th class="text-center">Status</th>' +
+                            '</tr>' +
+                        '</thead>' +
+                        '<tbody>' + rowsHtml + '</tbody>' +
+                    '</table>' +
+                '</div>';
+
+            flagModalInstance.show();
         });
     });
 });
