@@ -1,0 +1,544 @@
+{
+  "info": {
+    "_postman_id": "a7f3c8d2-4b91-4e65-9c12-8b4d71e2f0a1",
+    "name": "SolarPro Mobile API - Employee Activity & Before/After Photo Workflow",
+    "description": "Verified Postman collection for SolarPro Mobile Employee Activity Management and Before/After Photo Evidence workflow.\n\nAUTHENTICATION LIMITATION:\n- POST /api/login verifies credentials and returns data.id (Employee ID), but does NOT create a Django session cookie or return a Bearer/JWT token.\n- Stateless mobile requests pass EMP_ID via query string, form-data, or JSON body.\n- Set the collection variables BASE_URL, EMP_ID, and INSTANCE_ID before executing requests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "BASE_URL",
+      "value": "http://127.0.0.1:8000",
+      "type": "string"
+    },
+    {
+      "key": "EMP_USERNAME",
+      "value": "<employee_username>",
+      "type": "string"
+    },
+    {
+      "key": "EMP_PASSWORD",
+      "value": "<employee_password>",
+      "type": "string"
+    },
+    {
+      "key": "EMP_ID",
+      "value": "<employee_id>",
+      "type": "string"
+    },
+    {
+      "key": "PROJECT_ID",
+      "value": "<project_id>",
+      "type": "string"
+    },
+    {
+      "key": "INSTANCE_ID",
+      "value": "<instance_id>",
+      "type": "string"
+    },
+    {
+      "key": "FORM_ID",
+      "value": "<form_id>",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Auth & Context",
+      "item": [
+        {
+          "name": "Employee Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{EMP_USERNAME}}\",\n  \"password\": \"{{EMP_PASSWORD}}\",\n  \"fcm_token\": \"\"\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/login",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "login"]
+            },
+            "description": "Authenticates employee app_username and app_password. Returns data.id to populate EMP_ID. Note: Does not issue a session cookie or API token."
+          },
+          "response": [
+            {
+              "name": "200 OK - Login Success",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"message\": \"Login successful.\",\n  \"data\": {\n    \"id\": 12,\n    \"company_id\": 1,\n    \"name\": \"Rahul Sharma\",\n    \"role\": 3,\n    \"app_username\": \"rahul.sharma\",\n    \"email\": \"rahul@solarpro.local\",\n    \"phone\": \"9876543210\",\n    \"status\": \"active\",\n    \"fcm_token\": null\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Get Projects by Employee ID",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employee_id\": \"{{EMP_ID}}\"\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/get-project-by-employee-id",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "get-project-by-employee-id"]
+            },
+            "description": "Retrieves projects where employee is site_manager or in field_staff. Requires key 'employee_id'."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2. Fetch Activities & Details",
+      "item": [
+        {
+          "name": "Get Employee Activities",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/api/get-employee-activities?emp_id={{EMP_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "get-employee-activities"],
+              "query": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}"
+                },
+                {
+                  "key": "project_id",
+                  "value": "{{PROJECT_ID}}",
+                  "disabled": true
+                },
+                {
+                  "key": "status",
+                  "value": "Pending",
+                  "disabled": true
+                },
+                {
+                  "key": "date",
+                  "value": "2026-11-30",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Lists assigned ProjectActivityInstance records (and unassigned occurrences on projects accessible to the employee)."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Activity Instance Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/api/get-activity-instance-detail?emp_id={{EMP_ID}}&instance_id={{INSTANCE_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "get-activity-instance-detail"],
+              "query": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}"
+                }
+              ]
+            },
+            "description": "Retrieves instance metadata, existing photos, issues, submission_data, and ActivityFormConfiguration photo_rules."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Activity Form Schema",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/api/get-activity-form-schema?emp_id={{EMP_ID}}&instance_id={{INSTANCE_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "get-activity-form-schema"],
+              "query": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}"
+                },
+                {
+                  "key": "form_id",
+                  "value": "{{FORM_ID}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Fetches attached DynamicForm form_schema and ActivityFormConfiguration builder_fields."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Activity Execution & Before/After Photos",
+      "item": [
+        {
+          "name": "Start Activity Instance (Optional)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emp_id\": \"{{EMP_ID}}\",\n  \"instance_id\": \"{{INSTANCE_ID}}\"\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/start-activity-instance",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "start-activity-instance"]
+            },
+            "description": "Explicitly starts execution (Pending -> In Progress, sets actual_start_time, claims unassigned instance). Optional if assigned and uploading Before photo directly."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload Before Photo",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "photo_stage",
+                  "value": "Before",
+                  "type": "text"
+                },
+                {
+                  "key": "latitude",
+                  "value": "18.5204",
+                  "type": "text"
+                },
+                {
+                  "key": "longitude",
+                  "value": "73.8567",
+                  "type": "text"
+                },
+                {
+                  "key": "capture_timestamp",
+                  "value": "2026-11-30T10:15:00+05:30",
+                  "type": "text"
+                },
+                {
+                  "key": "photo",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/upload-activity-photo",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "upload-activity-photo"]
+            },
+            "description": "Uploads Before photo via multipart/form-data. Automatically transitions Pending -> In Progress and returns instance_id and activity_status."
+          },
+          "response": [
+            {
+              "name": "201 Created - Before Photo",
+              "status": "Created",
+              "code": 201,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": true,\n  \"success\": true,\n  \"message\": \"Before photo uploaded successfully.\",\n  \"instance_id\": 105,\n  \"activity_status\": \"In Progress\",\n  \"photo\": {\n    \"id\": 456,\n    \"stage\": \"Before\",\n    \"photo_stage\": \"Before\",\n    \"file_url\": \"/media/activity_photos/act_105_before_a1b2c3d4e5.jpg\",\n    \"capture_timestamp\": \"2026-11-30T10:15:00+05:30\",\n    \"latitude\": 18.5204,\n    \"longitude\": 73.8567,\n    \"created_at\": \"2026-11-30T10:15:05.123456+05:30\"\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "Upload Intermediate Photo (Optional)",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "photo_stage",
+                  "value": "Intermediate",
+                  "type": "text"
+                },
+                {
+                  "key": "latitude",
+                  "value": "18.5204",
+                  "type": "text"
+                },
+                {
+                  "key": "longitude",
+                  "value": "73.8567",
+                  "type": "text"
+                },
+                {
+                  "key": "capture_timestamp",
+                  "value": "2026-11-30T10:35:00+05:30",
+                  "type": "text"
+                },
+                {
+                  "key": "photo",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/upload-activity-photo",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "upload-activity-photo"]
+            },
+            "description": "Uploads Intermediate progress photo. Requires a Before photo to already exist (422 otherwise). Preserves In Progress status."
+          },
+          "response": []
+        },
+        {
+          "name": "Upload After Photo",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "photo_stage",
+                  "value": "After",
+                  "type": "text"
+                },
+                {
+                  "key": "latitude",
+                  "value": "18.5204",
+                  "type": "text"
+                },
+                {
+                  "key": "longitude",
+                  "value": "73.8567",
+                  "type": "text"
+                },
+                {
+                  "key": "capture_timestamp",
+                  "value": "2026-11-30T10:55:00+05:30",
+                  "type": "text"
+                },
+                {
+                  "key": "photo",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/upload-activity-photo",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "upload-activity-photo"]
+            },
+            "description": "Uploads After photo. Requires a Before photo to already exist on the same instance (returns 422 otherwise). Preserves In Progress status."
+          },
+          "response": [
+            {
+              "name": "422 Unprocessable Entity - Missing Before Photo",
+              "status": "Unprocessable Entity",
+              "code": 422,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"status\": false,\n  \"success\": false,\n  \"error\": \"Before photo must be uploaded before uploading After photo.\",\n  \"message\": \"Before photo must be uploaded before uploading After photo.\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "Submit Activity Form",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emp_id\": \"{{EMP_ID}}\",\n  \"instance_id\": \"{{INSTANCE_ID}}\",\n  \"submission_data\": {\n    \"sections\": [\n      {\n        \"name\": \"PV Block\",\n        \"rows\": [\n          {\n            \"id\": \"cp_1\",\n            \"name\": \"Modules Cleaned\",\n            \"answers\": {\n              \"Block 01\": \"OK\",\n              \"Remark\": \"Cleaned\"\n            }\n          }\n        ]\n      }\n    ]\n  }\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/submit-activity-form",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "submit-activity-form"]
+            },
+            "description": "Submits dynamic checklist answers for an activity instance, creates FormSubmission, and evaluates flag/validation rules."
+          },
+          "response": []
+        },
+        {
+          "name": "Complete Activity Instance",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emp_id\": \"{{EMP_ID}}\",\n  \"instance_id\": \"{{INSTANCE_ID}}\",\n  \"remarks\": \"Completed all cleaning and inspection steps.\"\n}"
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/complete-activity-instance",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "complete-activity-instance"]
+            },
+            "description": "Validates terminal state guards and authoritative Before/After photo requirements, then marks status as Completed."
+          },
+          "response": [
+            {
+              "name": "200 OK - Completed",
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"success\": true,\n  \"message\": \"Activity marked as completed successfully.\",\n  \"instance_id\": 105,\n  \"status\": \"Completed\",\n  \"completed_at\": \"2026-11-30T11:02:18.450120+05:30\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "4. Exceptions & History",
+      "item": [
+        {
+          "name": "Report Activity Issue",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "instance_id",
+                  "value": "{{INSTANCE_ID}}",
+                  "type": "text"
+                },
+                {
+                  "key": "issue_category",
+                  "value": "Site Inaccessible",
+                  "type": "text"
+                },
+                {
+                  "key": "short_description",
+                  "value": "Inverter room locked",
+                  "type": "text"
+                },
+                {
+                  "key": "detailed_explanation",
+                  "value": "Site security key unavailable during shift.",
+                  "type": "text"
+                },
+                {
+                  "key": "latitude",
+                  "value": "18.5204",
+                  "type": "text"
+                },
+                {
+                  "key": "longitude",
+                  "value": "73.8567",
+                  "type": "text"
+                },
+                {
+                  "key": "supporting_photo",
+                  "type": "file",
+                  "src": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{BASE_URL}}/api/report-activity-issue",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "report-activity-issue"]
+            },
+            "description": "Reports inability to complete an activity and sets instance status to 'Unable to Complete'."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Employee Activity History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{BASE_URL}}/api/get-employee-activity-history?emp_id={{EMP_ID}}",
+              "host": ["{{BASE_URL}}"],
+              "path": ["api", "get-employee-activity-history"],
+              "query": [
+                {
+                  "key": "emp_id",
+                  "value": "{{EMP_ID}}"
+                }
+              ]
+            },
+            "description": "Returns completed activity executions and reported issues for the employee."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

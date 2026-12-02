@@ -2,6 +2,8 @@ import os
 import uuid
 import json
 import calendar
+from datetime import date, datetime, timedelta
+from dateutil.relativedelta import relativedelta
 from django.shortcuts import render, redirect, get_object_or_404
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 from django.http import JsonResponse, HttpResponse
@@ -18,6 +20,7 @@ from apps.inventory.models import OpeningStock, StockCategory, AssignedStock
 from apps.expenses.models import Expense
 from apps.masters.models import SiteMaster, DocumentTypeMaster, DesignationMaster, ActivityMaster
 from apps.dynamic_forms.models import DynamicForm
+from apps.dynamic_forms.flag_service import get_instance_flag_details
 from apps.operations.models import (
     Project,
     ProjectDocument,
@@ -886,99 +889,279 @@ def staff_destroy(request, id):
 # ==========================================
 # 6. PROJECT ACTIVITY MANAGEMENT
 # ==========================================
+PROJECT_ACTIVITY_FREQUENCIES = [
+    'Daily',
+    'Weekly',
+    'Monthly',
+    'Quarterly',
+    'Half-Yearly',
+    'Yearly',
+]
+
+
+def get_frequency_default_date_range(frequency, ref_date=None):
+    """
+    Calculates calendar-aligned (from_date, to_date) for Project Activity Management:
+    - Daily: today through today + 6 days (7 calendar days)
+    - Weekly: start of current week (Monday) through end of next 7 weeks (8 weeks total)
+    - Monthly: start of current month through end of next 7 months (8 months total)
+    - Quarterly: start of current calendar quarter through end of next 7 quarters (8 quarters total)
+    - Half-Yearly: start of current calendar half-year through end of next 7 half-years (8 half-years total)
+    - Yearly: start of current calendar year through end of next 7 years (8 years total)
+    """
+    today = ref_date or timezone.localdate()
+    if isinstance(today, datetime):
+        today = today.date()
+
+    freq = (frequency or 'Daily').strip().lower()
+
+    if freq == 'weekly':
+        week_start = today - timedelta(days=today.weekday())
+        week_end = week_start + timedelta(weeks=8) - timedelta(days=1)
+        return week_start, week_end
+
+    if freq == 'monthly':
+        month_start = date(today.year, today.month, 1)
+        end_month = month_start + relativedelta(months=7)
+        last_day = calendar.monthrange(end_month.year, end_month.month)[1]
+        return month_start, date(end_month.year, end_month.month, last_day)
+
+    if freq == 'quarterly':
+        q_start_month = ((today.month - 1) // 3) * 3 + 1
+        q_start = date(today.year, q_start_month, 1)
+        q_end = q_start + relativedelta(months=24) - timedelta(days=1)
+        return q_start, q_end
+
+    if freq == 'half-yearly':
+        h_start_month = 1 if today.month <= 6 else 7
+        h_start = date(today.year, h_start_month, 1)
+        h_end = h_start + relativedelta(months=48) - timedelta(days=1)
+        return h_start, h_end
+
+    if freq == 'yearly':
+        y_start = date(today.year, 1, 1)
+        y_end = date(today.year + 7, 12, 31)
+        return y_start, y_end
+
+    # Daily default: today through today + 6 days (7 calendar days)
+    return today, today + timedelta(days=6)
+
+
+def _parse_iso_date(value):
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value.strip(), '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return None
+
+
 @admin_required
 def project_activities_index(request):
     """
-    Project Activity Management screen: displays project-specific activities
-    and their generated instances, supporting:
-    - Search & Filter bar: Search input, Project, Activity, Frequency, Status, Filter button, Reset button
-    - Frequency filter: Display activity occurrences according to their frequency (Daily, Weekly, Monthly, Quarterly, Yearly)
-    - Ascending sort by scheduled_date (earliest first), secondary by id
-    - Server-side pagination (20 per page)
+    Project Activity Management screen:
+    - Defaults to first available Project and Daily frequency
+    - Applies calendar-accurate default date range per selected frequency or custom From/To Date
+    - Filters strictly by selected project, selected frequency, and date range before pagination
+    - Ascending sort by scheduled_date, then id
+    - Server-side pagination: 7 records per page
     """
-    project_id = request.GET.get('project', '').strip()
+    today = timezone.localdate()
+    projects_list = list(Project.objects.order_by('project_name', 'client_name'))
+    project_ids_set = {str(p.id) for p in projects_list}
+
+    raw_project_id = request.GET.get('project', '').strip()
+    if projects_list:
+        if raw_project_id and raw_project_id.isdigit() and raw_project_id in project_ids_set:
+            project_id = raw_project_id
+        else:
+            project_id = str(projects_list[0].id)
+    else:
+        project_id = ''
+
+    freq_lookup = {f.lower(): f for f in PROJECT_ACTIVITY_FREQUENCIES}
+    raw_frequency = request.GET.get('frequency', '').strip()
+    frequency = freq_lookup.get(raw_frequency.lower(), 'Daily')
+
     activity_id = request.GET.get('activity', '').strip()
     employee_id = request.GET.get('employee', '').strip()
-    frequency = request.GET.get('frequency', '').strip()
     status = request.GET.get('status', '').strip()
     search = request.GET.get('search', '').strip()
 
-    qs = ProjectActivityInstance.objects.select_related(
-        'project',
-        'activity',
-        'project_activity',
-        'project_activity__form',
-        'assigned_employee',
-        'submitted_by'
-    ).prefetch_related('photos', 'issues').all()
+    default_from, default_to = get_frequency_default_date_range(frequency, ref_date=today)
+    raw_from_date = request.GET.get('from_date', '').strip()
+    raw_to_date = request.GET.get('to_date', '').strip()
 
-    # Search and Filter criteria
-    if project_id and project_id.isdigit():
-        qs = qs.filter(project_id=int(project_id))
-    if activity_id and activity_id.isdigit():
-        qs = qs.filter(activity_id=int(activity_id))
-    if employee_id and employee_id.isdigit():
-        qs = qs.filter(assigned_employee_id=int(employee_id))
-    if frequency:
-        # Match frequency on instance, parent project activity, or activity master
-        qs = qs.filter(
+    date_error = ''
+    from_date = None
+    to_date = None
+    is_custom_date = bool(raw_from_date or raw_to_date)
+
+    if not is_custom_date:
+        from_date = default_from
+        to_date = default_to
+        display_from_date = ''
+        display_to_date = ''
+    else:
+        display_from_date = raw_from_date
+        display_to_date = raw_to_date
+        if raw_from_date:
+            from_date = _parse_iso_date(raw_from_date)
+            if from_date is None:
+                date_error = 'Invalid From Date format. Please select a valid date.'
+        if raw_to_date and not date_error:
+            to_date = _parse_iso_date(raw_to_date)
+            if to_date is None:
+                date_error = 'Invalid To Date format. Please select a valid date.'
+        if not date_error and from_date and to_date and from_date > to_date:
+            date_error = 'From Date cannot be later than To Date.'
+
+    if not project_id or date_error:
+        qs = ProjectActivityInstance.objects.none()
+    else:
+        qs = ProjectActivityInstance.objects.select_related(
+            'project',
+            'activity',
+            'project_activity',
+            'project_activity__form',
+            'assigned_employee',
+            'submitted_by',
+            'form_submission',
+        ).prefetch_related('photos', 'issues').filter(
+            project_id=int(project_id)
+        ).filter(
             Q(frequency__iexact=frequency) |
-            Q(project_activity__frequency__iexact=frequency) |
-            Q(activity__default_frequency__iexact=frequency)
-        )
-    if status:
-        qs = qs.filter(status=status)
-    if search:
-        qs = qs.filter(
-            Q(activity__activity_title__icontains=search) |
-            Q(project__client_name__icontains=search) |
-            Q(project__project_name__icontains=search) |
-            Q(assigned_employee__name__icontains=search)
+            ((Q(frequency__isnull=True) | Q(frequency='')) & Q(project_activity__frequency__iexact=frequency))
         )
 
-    # Sort in ascending order by scheduled_date (earliest first), secondary by id
-    qs = qs.order_by('scheduled_date', 'id')
+        if from_date:
+            qs = qs.filter(scheduled_date__gte=from_date)
+        if to_date:
+            qs = qs.filter(scheduled_date__lte=to_date)
+        if activity_id and activity_id.isdigit():
+            qs = qs.filter(activity_id=int(activity_id))
+        if employee_id and employee_id.isdigit():
+            qs = qs.filter(assigned_employee_id=int(employee_id))
+        if status:
+            qs = qs.filter(status=status)
+        if search:
+            qs = qs.filter(
+                Q(activity__activity_title__icontains=search) |
+                Q(project__client_name__icontains=search) |
+                Q(project__project_name__icontains=search) |
+                Q(assigned_employee__name__icontains=search)
+            )
 
-    # Server-side pagination (20 per page)
-    paginator = Paginator(qs, 20)
+        # Sort in ascending order by scheduled_date (earliest first), secondary by id
+        qs = qs.order_by('scheduled_date', 'id')
+
+    # Server-side pagination (7 per page)
+    paginator = Paginator(qs, 7)
     page_number = request.GET.get('page', 1)
     try:
         page_obj = paginator.page(page_number)
     except PageNotAnInteger:
         page_obj = paginator.page(1)
     except EmptyPage:
-        page_obj = paginator.page(paginator.num_pages)
+        try:
+            if int(page_number) < 1:
+                page_obj = paginator.page(1)
+            else:
+                page_obj = paginator.page(paginator.num_pages)
+        except (ValueError, TypeError):
+            page_obj = paginator.page(1)
 
-    # Summary metrics
-    all_instances = ProjectActivityInstance.objects.all()
+    instances = list(page_obj.object_list)
+    sub_emp_ids = {
+        inst.form_submission.emp_id
+        for inst in instances
+        if inst.form_submission and inst.form_submission.emp_id and not inst.submitted_by_id
+    }
+    sub_emp_map = {
+        e.id: e.name for e in Employee.objects.filter(id__in=sub_emp_ids)
+    } if sub_emp_ids else {}
+
+    flag_details_map = {}
+    for inst in instances:
+        flagged_rows = get_instance_flag_details(inst)
+        inst.flagged_checkpoints = flagged_rows
+        inst.flag_count = len(flagged_rows)
+
+        if inst.flag_count > 0:
+            if inst.submitted_by:
+                emp_name = inst.submitted_by.name
+            elif inst.form_submission and inst.form_submission.emp_id in sub_emp_map:
+                emp_name = sub_emp_map[inst.form_submission.emp_id]
+            elif inst.assigned_employee:
+                emp_name = inst.assigned_employee.name
+            else:
+                emp_name = '—'
+
+            sub_dt = inst.submitted_at or (inst.form_submission.created_at if inst.form_submission else None)
+            if sub_dt:
+                local_dt = timezone.localtime(sub_dt) if timezone.is_aware(sub_dt) else sub_dt
+                sub_dt_str = local_dt.strftime('%d %b %Y, %I:%M %p')
+            else:
+                sub_dt_str = '—'
+
+            flag_details_map[str(inst.id)] = {
+                'instance_id': inst.id,
+                'project_name': inst.project.project_name or inst.project.client_name,
+                'activity_name': inst.activity.activity_title,
+                'scheduled_date': inst.scheduled_date.strftime('%d %b %Y') if inst.scheduled_date else '—',
+                'employee_name': emp_name,
+                'submission_datetime': sub_dt_str,
+                'total_flagged': inst.flag_count,
+                'rows': flagged_rows,
+            }
+
+    # Summary metrics scoped to selected project (or zero when no project exists)
+    if project_id:
+        project_instances = ProjectActivityInstance.objects.filter(project_id=int(project_id))
+    else:
+        project_instances = ProjectActivityInstance.objects.none()
+
     metrics = {
-        'total_instances': all_instances.count(),
-        'pending': all_instances.filter(status='Pending').count(),
-        'in_progress': all_instances.filter(status='In Progress').count(),
-        'completed': all_instances.filter(status='Completed').count(),
-        'exceptions': all_instances.filter(status__in=['Unable to Complete', 'Exception Reported']).count(),
+        'total_instances': project_instances.count(),
+        'pending': project_instances.filter(status='Pending').count(),
+        'in_progress': project_instances.filter(status='In Progress').count(),
+        'completed': project_instances.filter(status='Completed').count(),
+        'exceptions': project_instances.filter(status__in=['Unable to Complete', 'Exception Reported']).count(),
     }
 
-    projects_list = Project.objects.order_by('project_name', 'client_name')
     activities_list = ActivityMaster.objects.order_by('activity_title')
     employees_list = Employee.objects.filter(status='active').order_by('name')
-    frequency_choices = [f[0] for f in ActivityMaster.FREQUENCY_CHOICES]
     status_choices = [s[0] for s in ProjectActivityInstance.STATUS_CHOICES]
+
+    frequency_default_ranges = {}
+    for freq_name in PROJECT_ACTIVITY_FREQUENCIES:
+        f_from, f_to = get_frequency_default_date_range(freq_name, ref_date=today)
+        frequency_default_ranges[freq_name] = {
+            'from_date': f_from.strftime('%Y-%m-%d'),
+            'to_date': f_to.strftime('%Y-%m-%d'),
+        }
 
     return render(request, 'admin/operation/project_activities.html', {
         'page_obj': page_obj,
-        'instances': page_obj.object_list,
+        'instances': instances,
+        'flag_details_map': flag_details_map,
         'metrics': metrics,
         'projects': projects_list,
+        'hasProjects': len(projects_list) > 0,
         'activities': activities_list,
         'employees': employees_list,
-        'frequencyChoices': frequency_choices,
+        'frequencyChoices': PROJECT_ACTIVITY_FREQUENCIES,
+        'frequencyDefaultRanges': frequency_default_ranges,
         'statusChoices': status_choices,
+        'dateError': date_error,
+        'isCustomDate': is_custom_date,
         'filters': {
             'project': project_id,
             'activity': activity_id,
             'employee': employee_id,
             'frequency': frequency,
+            'from_date': display_from_date,
+            'to_date': display_to_date,
             'status': status,
             'search': search,
         }
@@ -1011,6 +1194,7 @@ def project_activity_instance_detail(request, instance_id):
     issues = list(instance.issues.all().order_by('-created_at'))
 
     attached_form = instance.project_activity.form
+    flagged_checkpoints = get_instance_flag_details(instance)
 
     return render(request, 'admin/operation/project_activity_detail_modal.html', {
         'instance': instance,
@@ -1019,6 +1203,7 @@ def project_activity_instance_detail(request, instance_id):
         'intermediatePhotos': intermediate_photos,
         'issues': issues,
         'attachedForm': attached_form,
+        'flaggedCheckpoints': flagged_checkpoints,
     })
 
 

@@ -6,6 +6,7 @@ import random
 import re
 import smtplib
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.db.models import Q
 from django.http import JsonResponse
 from django.utils import timezone
@@ -24,7 +26,18 @@ from apps.dynamic_forms.flag_service import evaluate_form_submission
 from apps.employees.models import Employee, EmployeeAttendance, EmployeeOTP
 from apps.expenses.models import Expense, ExpenseCategory
 from apps.inventory.models import AssignedStock, OpeningStock, StockCategory
-from apps.masters.models import AttendanceMaster, DocumentTypeMaster, SiteMaster, SMTPConfiguration, LeaveRequest, DesignationMaster, DepartmentMaster, ActivityMaster, ActivityFormConfiguration
+from apps.masters.models import (
+    AttendanceMaster,
+    DocumentTypeMaster,
+    SiteMaster,
+    SMTPConfiguration,
+    LeaveRequest,
+    DesignationMaster,
+    DepartmentMaster,
+    ActivityMaster,
+    ActivityFormConfiguration,
+    ActivityFormPhotoSetting,
+)
 from apps.operations.models import (
     Project,
     ProjectDocument,
@@ -1832,30 +1845,165 @@ def get_employee_leaves(request):
 # 11. Project Activity Management (Mobile APIs)
 # -------------------------------------------------------------
 
+def _activity_error_response(message, status_code):
+    return JsonResponse({
+        'status': False,
+        'success': False,
+        'error': message,
+        'message': message,
+    }, status=status_code)
+
+
+def _resolve_employee_auth(request):
+    """
+    Resolves employee identity from trusted employee session or request parameters
+    (emp_id / employee_id). Ensures employee exists, is active, and client-supplied IDs
+    cannot spoof a different employee session or pass conflicting identifiers.
+    Returns: (employee, error_message, http_status)
+    """
+    data = get_request_data(request)
+    supplied_ids = [
+        str(val).strip()
+        for val in (
+            data.get('emp_id'),
+            data.get('employee_id'),
+            request.GET.get('emp_id'),
+            request.GET.get('employee_id'),
+        )
+        if val is not None and str(val).strip() != ''
+    ]
+
+    session_user_id = (
+        request.session.get('user_id')
+        if request.session.get('is_admin') != 1
+        else None
+    )
+
+    if session_user_id is not None:
+        try:
+            emp = Employee.objects.filter(id=int(session_user_id)).first()
+        except Exception as e:
+            return None, str(e), 400
+        if not emp:
+            return None, "Employee not registered.", 400
+        if emp.status != 'active':
+            return None, "Employee account is inactive.", 401
+
+        for raw_id in supplied_ids:
+            try:
+                if int(raw_id) != emp.id:
+                    return None, "You are not authorized to perform actions on this activity.", 403
+            except (TypeError, ValueError):
+                return None, "You are not authorized to perform actions on this activity.", 403
+        return emp, None, 200
+
+    if not supplied_ids:
+        return None, "Employee ID is required.", 400
+
+    try:
+        parsed_ids = {int(raw_id) for raw_id in supplied_ids}
+    except (TypeError, ValueError):
+        return None, "Invalid Employee ID.", 400
+
+    if len(parsed_ids) > 1:
+        return None, "You are not authorized to perform actions on this activity.", 403
+
+    emp_id = next(iter(parsed_ids))
+    try:
+        emp = Employee.objects.filter(id=emp_id).first()
+        if not emp:
+            return None, "Employee not registered.", 400
+        if emp.status != 'active':
+            return None, "Employee account is inactive.", 401
+        return emp, None, 200
+    except Exception as e:
+        return None, str(e), 400
+
+
 def authenticate_employee_request(request):
     """
     Helper to authenticate employee from session or request parameters (emp_id / employee_id).
     Ensures employee exists and is active.
     """
-    data = get_request_data(request)
-    emp_id = (
-        request.session.get('user_id')
-        or data.get('emp_id')
-        or data.get('employee_id')
-        or request.GET.get('emp_id')
-        or request.GET.get('employee_id')
-    )
-    if not emp_id:
-        return None, "Employee ID is required."
-    try:
-        emp = Employee.objects.filter(id=int(emp_id)).first()
-        if not emp:
-            return None, "Employee not registered."
-        if emp.status != 'active':
-            return None, "Employee account is inactive."
-        return emp, None
-    except Exception as e:
-        return None, str(e)
+    emp, err, _ = _resolve_employee_auth(request)
+    return emp, err
+
+
+def authenticate_activity_employee(request):
+    """
+    Authenticates employee for project activity write endpoints and converts
+    authentication/spoofing failures into HTTP JsonResponse objects.
+    """
+    emp, err, status_code = _resolve_employee_auth(request)
+    if err:
+        return None, _activity_error_response(err, 403 if status_code == 403 else 400)
+    return emp, None
+
+
+def check_activity_access(employee, inst):
+    """
+    Object-level authorization for modifying a ProjectActivityInstance:
+    - Assigned employee may modify their assigned activity.
+    - Unassigned instances may be accessed/claimed by authorized project staff
+      (site_manager or in project.field_staff).
+    - Activities assigned to another employee or unrelated projects are denied.
+    """
+    if inst.assigned_employee_id is not None:
+        if inst.assigned_employee_id == employee.id:
+            return True, None
+        return False, "You are not authorized to perform actions on this activity."
+
+    project = inst.project
+    if project:
+        staff = project.field_staff if isinstance(project.field_staff, list) else []
+        is_project_member = (
+            project.site_manager == employee.id
+            or str(employee.id) in [str(x) for x in staff]
+        )
+        if is_project_member:
+            return True, None
+
+    return False, "You are not authorized to perform actions on this activity."
+
+
+def get_activity_photo_requirements(inst):
+    """
+    Resolves authoritative photo capture requirements for an activity instance.
+    Precedence:
+      1. Active ActivityFormConfiguration -> ActivityFormPhotoSetting
+      2. Attached DynamicForm schema (inst.project_activity.form.form_schema['photo_settings'])
+      3. Legacy fallback on ActivityMaster.photo_required
+    Returns: (before_required: bool, after_required: bool, min_before: int, min_after: int)
+    """
+    form_config = ActivityFormConfiguration.objects.filter(
+        activity=inst.activity,
+        is_active=True
+    ).first()
+    if form_config:
+        ps = ActivityFormPhotoSetting.objects.filter(form_config=form_config).first()
+        if ps is not None:
+            if not ps.enable_photo_capture:
+                return False, False, 0, 0
+            before_req = bool(ps.before_photo_required)
+            after_req = bool(ps.after_photo_required)
+            return before_req, after_req, (1 if before_req else 0), (1 if after_req else 0)
+
+    attached_form = inst.project_activity.form if inst.project_activity else None
+    if attached_form and attached_form.form_schema:
+        raw_schema = attached_form.form_schema
+        schema = raw_schema if isinstance(raw_schema, dict) else json.loads(raw_schema)
+        photo_cfg = schema.get('photo_settings')
+        if isinstance(photo_cfg, dict) and photo_cfg:
+            if not photo_cfg.get('enable_photo_capture', False):
+                return False, False, 0, 0
+            before_req = bool(photo_cfg.get('before_photo_required', False))
+            after_req = bool(photo_cfg.get('after_photo_required', False))
+            return before_req, after_req, (1 if before_req else 0), (1 if after_req else 0)
+
+    if inst.activity and inst.activity.photo_required:
+        return True, True, 1, 1
+
+    return False, False, 0, 0
 
 
 @csrf_exempt
@@ -2118,22 +2266,33 @@ def start_activity_instance(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Method not allowed.'}, status=405)
 
-    employee, err = authenticate_employee_request(request)
-    if err:
-        return JsonResponse({'success': False, 'message': err}, status=400)
+    employee, err_resp = authenticate_activity_employee(request)
+    if err_resp:
+        return err_resp
 
     data = get_request_data(request)
     instance_id = data.get('instance_id')
     if not instance_id:
-        return JsonResponse({'success': False, 'message': 'instance_id is required.'}, status=422)
+        return _activity_error_response('instance_id is required.', 422)
 
     try:
-        inst = ProjectActivityInstance.objects.filter(id=int(instance_id)).first()
+        parsed_instance_id = int(instance_id)
+    except (TypeError, ValueError):
+        return _activity_error_response('Invalid instance_id.', 422)
+
+    try:
+        inst = ProjectActivityInstance.objects.select_related('project').filter(id=parsed_instance_id).first()
         if not inst:
             return JsonResponse({'success': False, 'message': 'Activity instance not found.'}, status=404)
 
+        allowed, auth_err = check_activity_access(employee, inst)
+        if not allowed:
+            return _activity_error_response(auth_err, 403)
+
         if inst.status == 'Completed':
-            return JsonResponse({'success': False, 'message': 'Activity is already completed.'}, status=400)
+            return _activity_error_response('Activity is already completed.', 400)
+        if inst.status not in ('Pending', 'In Progress'):
+            return _activity_error_response(f"Cannot start activity while in '{inst.status}' status.", 400)
 
         inst.status = 'In Progress'
         if not inst.actual_start_time:
@@ -2167,26 +2326,81 @@ def upload_activity_photo(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Method not allowed.'}, status=405)
 
-    employee, err = authenticate_employee_request(request)
-    if err:
-        return JsonResponse({'success': False, 'message': err}, status=400)
+    employee, err_resp = authenticate_activity_employee(request)
+    if err_resp:
+        return err_resp
 
     instance_id = request.POST.get('instance_id')
-    photo_stage = request.POST.get('photo_stage', 'Before').capitalize()
+    raw_stage = request.POST.get('photo_stage')
     latitude = request.POST.get('latitude')
     longitude = request.POST.get('longitude')
     capture_time = request.POST.get('capture_timestamp')
 
     if not instance_id:
-        return JsonResponse({'success': False, 'message': 'instance_id is required.'}, status=422)
-
-    if 'photo' not in request.FILES:
-        return JsonResponse({'success': False, 'message': 'Photo file is required.'}, status=422)
+        return _activity_error_response('instance_id is required.', 422)
 
     try:
-        inst = ProjectActivityInstance.objects.filter(id=int(instance_id)).first()
+        parsed_instance_id = int(instance_id)
+    except (TypeError, ValueError):
+        return _activity_error_response('Invalid instance_id.', 422)
+
+    stage_map = {
+        'before': 'Before',
+        'after': 'After',
+        'intermediate': 'Intermediate',
+    }
+    normalized_stage = str(raw_stage).strip().lower() if raw_stage is not None else ''
+    if not normalized_stage or normalized_stage not in stage_map:
+        return _activity_error_response(
+            'Invalid or missing photo_stage. Supported stages: Before, After, Intermediate.',
+            422,
+        )
+    photo_stage = stage_map[normalized_stage]
+
+    if 'photo' not in request.FILES:
+        return _activity_error_response('Photo file is required.', 422)
+
+    lat_val = None
+    if latitude not in (None, ''):
+        try:
+            lat_val = Decimal(str(latitude))
+        except (InvalidOperation, ValueError):
+            return _activity_error_response('Invalid latitude value.', 422)
+
+    lon_val = None
+    if longitude not in (None, ''):
+        try:
+            lon_val = Decimal(str(longitude))
+        except (InvalidOperation, ValueError):
+            return _activity_error_response('Invalid longitude value.', 422)
+
+    created_filepath = None
+    try:
+        inst = ProjectActivityInstance.objects.select_related('project').filter(id=parsed_instance_id).first()
         if not inst:
             return JsonResponse({'success': False, 'message': 'Activity instance not found.'}, status=404)
+
+        allowed, auth_err = check_activity_access(employee, inst)
+        if not allowed:
+            return _activity_error_response(auth_err, 403)
+
+        if inst.status not in ('Pending', 'In Progress'):
+            return _activity_error_response(
+                f"Cannot upload {photo_stage} photo when activity is in '{inst.status}' status.",
+                400,
+            )
+
+        has_before_photo = inst.photos.filter(photo_stage='Before').exists()
+        if photo_stage == 'After' and not has_before_photo:
+            return _activity_error_response(
+                'Before photo must be uploaded before uploading After photo.',
+                422,
+            )
+        if photo_stage == 'Intermediate' and not has_before_photo:
+            return _activity_error_response(
+                'Before photo must be uploaded before uploading Intermediate photo.',
+                422,
+            )
 
         uploaded_file = request.FILES['photo']
         upload_dir = os.path.join(settings.MEDIA_ROOT, 'activity_photos')
@@ -2199,46 +2413,59 @@ def upload_activity_photo(request):
         with open(filepath, 'wb+') as dest:
             for chunk in uploaded_file.chunks():
                 dest.write(chunk)
+        created_filepath = filepath
 
-        cap_dt = None
+        cap_dt = timezone.now()
         if capture_time:
             try:
                 cap_dt = datetime.fromisoformat(capture_time.replace('Z', '+00:00'))
             except Exception:
                 cap_dt = timezone.now()
-        else:
-            cap_dt = timezone.now()
 
-        photo = ProjectActivityPhoto.objects.create(
-            instance=inst,
-            photo_stage=photo_stage if photo_stage in ['Before', 'After', 'Intermediate'] else 'Before',
-            photo_file=f"activity_photos/{filename}",
-            uploaded_by=employee,
-            latitude=latitude or None,
-            longitude=longitude or None,
-            capture_timestamp=cap_dt,
-            verification_status='Verified'
-        )
+        with transaction.atomic():
+            inst = ProjectActivityInstance.objects.select_for_update().get(id=inst.id)
+            photo = ProjectActivityPhoto.objects.create(
+                instance=inst,
+                photo_stage=photo_stage,
+                photo_file=f"activity_photos/{filename}",
+                uploaded_by=employee,
+                latitude=lat_val,
+                longitude=lon_val,
+                capture_timestamp=cap_dt,
+                verification_status='Verified'
+            )
 
-        # Advance status to In Progress if currently Pending
-        if inst.status == 'Pending':
-            inst.status = 'In Progress'
-            if not inst.actual_start_time:
-                inst.actual_start_time = timezone.now()
-            inst.save(update_fields=['status', 'actual_start_time', 'updated_at'])
+            # Only Before photo transitions Pending -> In Progress
+            if photo_stage == 'Before' and inst.status == 'Pending':
+                inst.status = 'In Progress'
+                if not inst.actual_start_time:
+                    inst.actual_start_time = timezone.now()
+                inst.save(update_fields=['status', 'actual_start_time', 'updated_at'])
 
         return JsonResponse({
+            'status': True,
             'success': True,
             'message': f'{photo_stage} photo uploaded successfully.',
+            'instance_id': inst.id,
+            'activity_status': inst.status,
             'photo': {
                 'id': photo.id,
                 'stage': photo.photo_stage,
+                'photo_stage': photo.photo_stage,
                 'file_url': f"/media/{photo.photo_file}",
-                'created_at': photo.created_at.isoformat(),
+                'capture_timestamp': photo.capture_timestamp.isoformat() if photo.capture_timestamp else None,
+                'latitude': float(photo.latitude) if photo.latitude is not None else None,
+                'longitude': float(photo.longitude) if photo.longitude is not None else None,
+                'created_at': photo.created_at.isoformat() if photo.created_at else None,
             }
         }, status=201)
 
     except Exception as e:
+        if created_filepath and os.path.exists(created_filepath):
+            try:
+                os.remove(created_filepath)
+            except OSError:
+                pass
         return JsonResponse({
             'success': False,
             'message': 'Error uploading activity photo.',
@@ -2255,9 +2482,9 @@ def submit_activity_form(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Method not allowed.'}, status=405)
 
-    employee, err = authenticate_employee_request(request)
-    if err:
-        return JsonResponse({'success': False, 'message': err}, status=400)
+    employee, err_resp = authenticate_activity_employee(request)
+    if err_resp:
+        return err_resp
 
     data = get_request_data(request)
     instance_id = data.get('instance_id')
@@ -2270,9 +2497,18 @@ def submit_activity_form(request):
         }, status=422)
 
     try:
-        inst = ProjectActivityInstance.objects.filter(id=int(instance_id)).select_related('project_activity', 'activity').first()
+        parsed_instance_id = int(instance_id)
+    except (TypeError, ValueError):
+        return _activity_error_response('Invalid instance_id.', 422)
+
+    try:
+        inst = ProjectActivityInstance.objects.filter(id=parsed_instance_id).select_related('project', 'project_activity', 'activity').first()
         if not inst:
             return JsonResponse({'success': False, 'message': 'Activity instance not found.'}, status=404)
+
+        allowed, auth_err = check_activity_access(employee, inst)
+        if not allowed:
+            return _activity_error_response(auth_err, 403)
 
         form = inst.project_activity.form
         form_submission = None
@@ -2330,43 +2566,62 @@ def complete_activity_instance(request):
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'Method not allowed.'}, status=405)
 
-    employee, err = authenticate_employee_request(request)
-    if err:
-        return JsonResponse({'success': False, 'message': err}, status=400)
+    employee, err_resp = authenticate_activity_employee(request)
+    if err_resp:
+        return err_resp
 
     data = get_request_data(request)
     instance_id = data.get('instance_id')
-    remarks = data.get('remarks', '').strip()
+    remarks = str(data.get('remarks', '') or '').strip()
 
     if not instance_id:
-        return JsonResponse({'success': False, 'message': 'instance_id is required.'}, status=422)
+        return _activity_error_response('instance_id is required.', 422)
 
     try:
-        inst = ProjectActivityInstance.objects.filter(id=int(instance_id)).select_related('activity').first()
+        parsed_instance_id = int(instance_id)
+    except (TypeError, ValueError):
+        return _activity_error_response('Invalid instance_id.', 422)
+
+    try:
+        inst = ProjectActivityInstance.objects.select_related(
+            'project', 'activity', 'project_activity', 'project_activity__form'
+        ).filter(id=parsed_instance_id).first()
         if not inst:
             return JsonResponse({'success': False, 'message': 'Activity instance not found.'}, status=404)
 
-        # Enforce photo requirements if configured
-        form_config = ActivityFormConfiguration.objects.filter(activity=inst.activity).first()
-        if form_config and hasattr(form_config, 'photo_settings'):
-            ps = form_config.photo_settings
-            if ps.before_photo_required:
-                if not inst.photos.filter(photo_stage='Before').exists():
-                    return JsonResponse({
-                        'success': False,
-                        'message': 'Mandatory Before Photo is required before completing this activity.'
-                    }, status=422)
-            if ps.after_photo_required:
-                if not inst.photos.filter(photo_stage='After').exists():
-                    return JsonResponse({
-                        'success': False,
-                        'message': 'Mandatory After Photo is required before completing this activity.'
-                    }, status=422)
+        allowed, auth_err = check_activity_access(employee, inst)
+        if not allowed:
+            return _activity_error_response(auth_err, 403)
 
+        if inst.status == 'Completed':
+            return _activity_error_response('Activity is already completed.', 400)
+        if inst.status in ('Unable to Complete', 'Exception Reported', 'Under Review', 'Rejected'):
+            return _activity_error_response(
+                f"Cannot complete activity while in '{inst.status}' status.",
+                400,
+            )
+
+        # Enforce authoritative photo requirements
+        before_req, after_req, min_before, min_after = get_activity_photo_requirements(inst)
+        before_count = inst.photos.filter(photo_stage='Before').count()
+        after_count = inst.photos.filter(photo_stage='After').count()
+
+        if before_req and before_count < min_before:
+            return _activity_error_response(
+                f"Mandatory Before Photo is required before completing this activity (captured: {before_count}, required: {min_before}).",
+                422,
+            )
+        if after_req and after_count < min_after:
+            return _activity_error_response(
+                f"Mandatory After Photo is required before completing this activity (captured: {after_count}, required: {min_after}).",
+                422,
+            )
+
+        now = timezone.now()
         inst.status = 'Completed'
         inst.submitted_by = employee
-        inst.submitted_at = timezone.now()
-        inst.actual_completion_time = timezone.now()
+        inst.submitted_at = now
+        inst.actual_completion_time = now
         if remarks:
             inst.completion_remarks = remarks
         inst.save(update_fields=['status', 'submitted_by', 'submitted_at', 'actual_completion_time', 'completion_remarks', 'updated_at'])
