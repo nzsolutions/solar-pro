@@ -26,10 +26,7 @@ urlpatterns = [
     # Maintenance
     path('admin/maintenance', views.maintenance_charts_view, name='admin_maintenance_index'),
 
-    # Leads Management
-    path('admin/leads', views.leads_index, name='admin_leads_index'),
-    path('admin/leads/create', views.lead_create, name='admin_addlead'),
-    path('admin/leads/store', views.lead_store, name='admin_addlead_store'),
+    # Reports
     path('admin/reports/leads', views.lead_report, name='admin_leads_report'),
     path('admin/reports/leads/excel', views.lead_report_excel, name='admin_leads_report_excel'),
 
