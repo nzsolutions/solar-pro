@@ -1,7 +1,11 @@
 import json
 from datetime import date
 from django.test import TestCase, Client
-from apps.dynamic_forms.flag_service import evaluate_form_submission, get_instance_flag_details
+from apps.dynamic_forms.flag_service import (
+    evaluate_form_submission,
+    format_submission_answers,
+    get_instance_flag_details,
+)
 from apps.dynamic_forms.models import DynamicForm, FormSubmission
 from apps.employees.models import Employee
 from apps.masters.models import ActivityMaster, SiteMaster
@@ -507,3 +511,451 @@ class DynamicFormFlagManagementTests(TestCase):
         self.assertEqual(len(details_match), 2)
         self.assertEqual({d['checkpoint'] for d in details_match}, {'Battery Status', 'Module Check'})
         self.assertEqual(details_match[0]['condition'], 'Exact Match')
+
+
+class ActivityFormDisplayAndSubmissionsListingTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        session = self.client.session
+        session['user_id'] = 1
+        session['is_admin'] = 1
+        session['company_id'] = 1
+        session['name'] = 'Admin'
+        session.save()
+
+        self.site = SiteMaster.objects.create(
+            site_name='Solar Test Site',
+            site_address='Plot 99',
+            company_id=1,
+        )
+        self.emp_1 = Employee.objects.create(
+            name='Ramesh Kulkarni',
+            app_username='ramesh.k',
+            app_password='pwd',
+            email='ramesh@solarpro.local',
+            company_id=1,
+            status='active',
+        )
+        self.emp_2 = Employee.objects.create(
+            name='Suresh Verma',
+            app_username='suresh.v',
+            app_password='pwd',
+            email='suresh@solarpro.local',
+            company_id=2,  # Intentionally differs from project company_id=1 to test visibility
+            status='active',
+        )
+        self.project_1 = Project.objects.create(
+            project_name='Solar test 2',
+            client_name='Client Two',
+            site_id=self.site.id,
+            site_manager=self.emp_1.id,
+            field_staff=[self.emp_1.id, self.emp_2.id],
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 12, 31),
+            company_id=1,
+        )
+        self.project_2 = Project.objects.create(
+            project_name='Solar test 3',
+            client_name='Client Three',
+            site_id=self.site.id,
+            site_manager=self.emp_2.id,
+            field_staff=[self.emp_2.id],
+            start_date=date(2026, 11, 1),
+            end_date=date(2026, 12, 31),
+            company_id=1,
+        )
+
+        self.matrix_schema = {
+            'columns': ['Block 01', 'Block 02', 'Block 03', 'Block 04', 'Remark'],
+            'sections': [
+                {
+                    'name': '1. PV Block',
+                    'rows': [
+                        {
+                            'id': 'cp_1_1',
+                            'name': 'Modules Cleaned',
+                            'type': 'visual',
+                            'unit': 'Nos',
+                            'flag_value': 'NOK',
+                            'flag_condition': 'equals',
+                        },
+                        {
+                            'id': 'cp_1_2',
+                            'name': 'Area of Vegetation',
+                            'type': 'visual',
+                            'unit': 'STN',
+                            'flag_value': 'NOK',
+                            'flag_condition': 'equals',
+                        },
+                    ],
+                },
+                {
+                    'name': '2. Structure',
+                    'rows': [
+                        {
+                            'id': 'cp_2_1',
+                            'name': 'Check Missing or damaged Modules.',
+                            'type': 'visual',
+                            'unit': 'Nos',
+                            'flag_value': 'NOK',
+                            'flag_condition': 'equals',
+                        },
+                        {
+                            'id': 'cp_2_2',
+                            'name': 'Check Any loose or hanging cables.',
+                            'type': 'visual',
+                            'unit': 'Nos',
+                            'flag_value': 'NOK',
+                            'flag_condition': 'equals',
+                        },
+                    ],
+                },
+                {
+                    'name': '3. Power Transformer',
+                    'rows': [
+                        {
+                            'id': 'cp_3_1',
+                            'name': 'Check visual inspection.',
+                            'type': 'visual',
+                            'unit': 'OK / NOK',
+                            'flag_value': 'NOK',
+                            'flag_condition': 'equals',
+                        },
+                        {
+                            'id': 'cp_3_2',
+                            'name': 'Check Winding Temp',
+                            'type': 'number',
+                            'unit': 'deg C',
+                            'flag_value': '70',
+                            'flag_condition': '>=',
+                        },
+                    ],
+                },
+            ],
+        }
+
+        self.matrix_form = DynamicForm.objects.create(
+            company_id=1,
+            form_name='daily check list',
+            project_ids=[self.project_1.id, self.project_2.id],
+            form_schema=self.matrix_schema,
+            is_active=1,
+        )
+        self.standalone_form = DynamicForm.objects.create(
+            company_id=1,
+            form_name='Standalone Safety Form',
+            project_ids=[self.project_1.id],
+            form_schema={
+                'columns': ['Status', 'Notes'],
+                'sections': [{
+                    'name': 'PPE Check',
+                    'rows': [{'id': 'ppe_1', 'name': 'Helmet Worn', 'type': 'ok_nok', 'unit': ''}],
+                }],
+            },
+            is_active=1,
+        )
+
+        self.activity_cleaning = ActivityMaster.objects.create(
+            activity_title='Solar Panel Cleaning',
+            activity_category='Cleaning',
+            default_frequency='Daily',
+            form=self.matrix_form,
+            status='active',
+            company_id=1,
+        )
+        self.pa_1 = ProjectActivity.objects.create(
+            project=self.project_1,
+            activity=self.activity_cleaning,
+            form=self.matrix_form,
+            assigned_employee=self.emp_1,
+            frequency='Daily',
+            company_id=1,
+        )
+        # ProjectActivity with form=None while ActivityMaster.form IS set
+        self.pa_2 = ProjectActivity.objects.create(
+            project=self.project_2,
+            activity=self.activity_cleaning,
+            form=None,
+            assigned_employee=self.emp_2,
+            frequency='Daily',
+            company_id=1,
+        )
+
+        self.inst_1 = ProjectActivityInstance.objects.create(
+            company_id=1,
+            project_activity=self.pa_1,
+            project=self.project_1,
+            activity=self.activity_cleaning,
+            scheduled_date=date(2026, 11, 30),
+            frequency='Daily',
+            assigned_employee=self.emp_1,
+            status='In Progress',
+        )
+        self.inst_2 = ProjectActivityInstance.objects.create(
+            company_id=1,
+            project_activity=self.pa_2,
+            project=self.project_2,
+            activity=self.activity_cleaning,
+            scheduled_date=date(2026, 12, 1),
+            frequency='Daily',
+            assigned_employee=self.emp_2,
+            status='In Progress',
+        )
+        ProjectActivityPhoto.objects.create(
+            instance=self.inst_1,
+            photo_stage='Before',
+            photo_file='activity_photos/test_before.jpg',
+            uploaded_by=self.emp_1,
+            latitude='18.5204',
+            longitude='73.8567',
+        )
+        ProjectActivityPhoto.objects.create(
+            instance=self.inst_1,
+            photo_stage='After',
+            photo_file='activity_photos/test_after.jpg',
+            uploaded_by=self.emp_1,
+            latitude='18.5204',
+            longitude='73.8567',
+        )
+
+    def test_mobile_matrix_submission_renders_structured_layout_and_appears_in_form_submissions(self):
+        api_client = Client()
+        payload = {
+            'emp_id': self.emp_1.id,
+            'instance_id': self.inst_1.id,
+            'submission_data': {
+                'columns': ['Block 01', 'Block 02', 'Block 03', 'Block 04', 'Remark'],
+                'sections': [
+                    {
+                        'name': '1. PV Block',
+                        'rows': [
+                            {
+                                'id': 'cp_1_1',
+                                'name': 'Modules Cleaned',
+                                'type': 'visual',
+                                'unit': 'Nos',
+                                'answers': {'Remark': '', 'Block 01': '12', 'Block 02': '12', 'Block 03': '12', 'Block 04': '12'},
+                            },
+                            {
+                                'id': 'cp_1_2',
+                                'name': 'Area of Vegetation',
+                                'type': 'visual',
+                                'unit': 'STN',
+                                'answers': {'Remark': 'Cleared', 'Block 01': '24', 'Block 02': '24'},
+                            },
+                        ],
+                    },
+                    {
+                        'name': '2. Structure',
+                        'rows': [
+                            {
+                                'id': 'cp_2_1',
+                                'name': 'Check Missing or damaged Modules.',
+                                'type': 'visual',
+                                'unit': 'Nos',
+                                'answers': {'Remark': '', 'Block 01': '21', 'Block 02': '16'},
+                            },
+                            {
+                                'id': 'cp_2_2',
+                                'name': 'Check Any loose or hanging cables.',
+                                'type': 'visual',
+                                'unit': 'Nos',
+                                'answers': {'Remark': '', 'Block 01': '54', 'Block 02': '54'},
+                            },
+                        ],
+                    },
+                    {
+                        'name': '3. Power Transformer',
+                        'rows': [
+                            {
+                                'id': 'cp_3_1',
+                                'name': 'Check visual inspection.',
+                                'type': 'visual',
+                                'unit': 'OK / NOK',
+                                'answers': {'Remark': '', 'Block 01': 'OK', 'Block 02': 'OK', 'Block 03': 'NOK', 'Block 04': 'NOK'},
+                            },
+                            {
+                                'id': 'cp_3_2',
+                                'name': 'Check Winding Temp',
+                                'type': 'number',
+                                'unit': 'deg C',
+                                'answers': {'Block 01': '62', 'Block 02': '64'},
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
+
+        # 1. Submit via Mobile App API and confirm exact API contract preserved
+        res_api = api_client.post('/api/submit-activity-form', json.dumps(payload), content_type='application/json')
+        self.assertEqual(res_api.status_code, 200)
+        res_json = res_api.json()
+        self.assertTrue(res_json['success'])
+        self.assertIn('submission_id', res_json)
+        self.assertIn('validation_result', res_json)
+        sub_id = res_json['submission_id']
+        self.assertIsNotNone(sub_id)
+
+        # Verify repeated submission on same instance updates existing FormSubmission without creating duplicates
+        res_repeat = api_client.post('/api/submit-activity-form', json.dumps(payload), content_type='application/json')
+        self.assertEqual(res_repeat.status_code, 200)
+        self.assertEqual(res_repeat.json()['submission_id'], sub_id)
+        self.assertEqual(FormSubmission.objects.filter(id=sub_id).count(), 1)
+        self.assertEqual(FormSubmission.objects.filter(form_id=self.matrix_form.id, emp_id=self.emp_1.id).count(), 1)
+
+        # Verify /api/get-activity-instance-detail preserves original mobile API contract
+        detail_api_res = api_client.get(f'/api/get-activity-instance-detail?emp_id={self.emp_1.id}&instance_id={self.inst_1.id}')
+        self.assertEqual(detail_api_res.status_code, 200)
+        self.assertTrue(detail_api_res.json()['success'])
+        self.assertEqual(detail_api_res.json()['data']['id'], self.inst_1.id)
+
+        # 2. Open Project Activity detail modal in Admin & verify structured display (no raw JSON)
+        modal_res = self.client.get(f'/admin/project-activities/instance/{self.inst_1.id}')
+        self.assertEqual(modal_res.status_code, 200)
+        modal_html = modal_res.content.decode('utf-8')
+
+        pos_flag = modal_html.find('Flagged Checkpoints')
+        pos_ans = modal_html.find('Form Submission Answers')
+        self.assertTrue(0 < pos_flag < pos_ans)
+
+        # Flagged Checkpoints rendered above Form Submission Answers without duplicating Flagged Checkpoints table
+        flagged_html = modal_html[pos_flag:pos_ans]
+        answers_html = modal_html[pos_ans:]
+        self.assertIn('Check visual inspection.', flagged_html)
+        self.assertIn('Exact Match', flagged_html)
+        self.assertNotIn('Admin Configured Flag Value', answers_html)
+
+        # Structured form sections, checkpoints, check types, units, and column-wise answers
+        self.assertIn('Form: daily check list', modal_html)
+        self.assertIn('Section 1: 1. PV Block', answers_html)
+        self.assertIn('Section 2: 2. Structure', answers_html)
+        self.assertIn('Section 3: 3. Power Transformer', answers_html)
+        self.assertIn('Modules Cleaned', answers_html)
+        self.assertIn('Area of Vegetation', answers_html)
+        self.assertIn('Visual Check', answers_html)
+        self.assertIn('Number', answers_html)
+        self.assertIn('Nos', answers_html)
+        self.assertIn('STN', answers_html)
+        self.assertIn('deg C', answers_html)
+        self.assertIn('Block 01:', answers_html)
+        self.assertIn('Cleared', answers_html)
+        self.assertIn('NOK', answers_html)
+
+        # Must NEVER expose raw Python dicts/lists/internal schema keys
+        self.assertNotIn("{'Remark':", answers_html)
+        self.assertNotIn("['Block 01'", answers_html)
+        self.assertNotIn('cp_1_1', answers_html)
+        self.assertNotIn('<th>Field / Item</th>', answers_html)
+
+        # 3. Open Admin -> Form Submissions & verify Activity submission appears with full associations
+        list_res = self.client.get('/admin/form-submissions')
+        self.assertEqual(list_res.status_code, 200)
+        list_html = list_res.content.decode('utf-8')
+        self.assertIn('daily check list', list_html)
+        self.assertIn('Solar test 2', list_html)
+        self.assertIn('Solar Panel Cleaning', list_html)
+        self.assertIn(f'Instance #{self.inst_1.id}', list_html)
+        self.assertIn('Ramesh Kulkarni', list_html)
+        self.assertIn('In Progress', list_html)
+        self.assertIn('Before (1)', list_html)
+        self.assertIn('After (1)', list_html)
+        self.assertIn('GPS', list_html)
+
+        # 4. Open submission in Admin -> Form Submissions view page & verify same structured layout + valid JS JSON
+        sub_view_res = self.client.get(f'/admin/form-submissions/{sub_id}/edit')
+        self.assertEqual(sub_view_res.status_code, 200)
+        sub_html = sub_view_res.content.decode('utf-8')
+        self.assertIn('Solar test 2', sub_html)
+        self.assertIn('Solar Panel Cleaning', sub_html)
+        self.assertIn('Ramesh Kulkarni', sub_html)
+        self.assertIn('Section 1: 1. PV Block', sub_html)
+        self.assertIn('Modules Cleaned', sub_html)
+        self.assertIn('Visual Check', sub_html)
+        self.assertIn('Before: 1', sub_html)
+        self.assertIn('After: 1', sub_html)
+        self.assertIn('const existingAnswers = {"columns":', sub_html)
+
+    def test_reconciles_unlinked_activity_submission_and_preserves_standalone_submissions_without_duplicates(self):
+        # Simulate an instance submitted earlier without FormSubmission link (e.g., ProjectActivity.form=None, ActivityMaster.form=matrix_form)
+        self.inst_2.submission_data = {
+            'columns': ['Block 01', 'Block 02', 'Block 03', 'Block 04', 'Remark'],
+            'sections': [{
+                'name': '1. PV Block',
+                'rows': [{'id': 'cp_1_1', 'name': 'Modules Cleaned', 'answers': {'Block 01': '99'}}],
+            }],
+        }
+        self.inst_2.submitted_by = self.emp_2
+        self.inst_2.status = 'Completed'
+        self.inst_2.save()
+
+        # Also submit an ordinary standalone DynamicForm submission via /api/submit-form
+        api_client = Client()
+        standalone_res = api_client.post('/api/submit-form', json.dumps({
+            'emp_id': self.emp_1.id,
+            'form_id': self.standalone_form.id,
+            'project_id': self.project_1.id,
+            'submission_data': {
+                'sections': [{
+                    'name': 'PPE Check',
+                    'rows': [{'id': 'ppe_1', 'name': 'Helmet Worn', 'answers': {'Status': 'OK', 'Notes': 'Verified'}}],
+                }],
+            },
+        }), content_type='application/json')
+        self.assertEqual(standalone_res.status_code, 201)
+
+        # Load Form Submissions twice to verify reconciliation creates exactly 1 FormSubmission and zero duplicates
+        res1 = self.client.get('/admin/form-submissions')
+        self.assertEqual(res1.status_code, 200)
+        res2 = self.client.get('/admin/form-submissions')
+        self.assertEqual(res2.status_code, 200)
+
+        self.inst_2.refresh_from_db()
+        self.assertIsNotNone(self.inst_2.form_submission_id)
+        self.assertEqual(FormSubmission.objects.filter(form_id=self.matrix_form.id, emp_id=self.emp_2.id).count(), 1)
+
+        html2 = res2.content.decode('utf-8')
+        # Both reconciled activity submission (even with emp_2.company_id=2) and standalone submission appear accurately
+        self.assertIn('Suresh Verma', html2)
+        self.assertIn('Solar test 3', html2)
+        self.assertIn('Completed', html2)
+        self.assertIn('Standalone Safety Form', html2)
+        self.assertIn('Ramesh Kulkarni', html2)
+
+        # Verify inst_2 formatted answers do not mix with inst_1 or other employees
+        modal2 = self.client.get(f'/admin/project-activities/instance/{self.inst_2.id}')
+        self.assertEqual(modal2.status_code, 200)
+        modal2_html = modal2.content.decode('utf-8')
+        self.assertIn('99', modal2_html)
+        self.assertNotIn('Cleared', modal2_html)
+
+    def test_formatter_handles_unanswered_and_flat_submissions_without_inventing_values(self):
+        # Empty submission_data -> has_answers False (does not show full schema as answers)
+        empty_fmt = format_submission_answers(self.matrix_schema, {}, 'daily check list')
+        self.assertFalse(empty_fmt['has_answers'])
+
+        # Partial submission leaves unanswered cells as empty / '—' without inventing flag_value
+        partial_fmt = format_submission_answers(
+            self.matrix_schema,
+            {
+                'sections': [{
+                    'name': '1. PV Block',
+                    'rows': [{'id': 'cp_1_1', 'name': 'Modules Cleaned', 'answers': {'Block 01': '10', 'Remark': ''}}],
+                }],
+            },
+            'daily check list',
+        )
+        self.assertTrue(partial_fmt['has_answers'])
+        self.assertTrue(partial_fmt['is_structured'])
+        row_1 = partial_fmt['sections'][0]['rows'][0]
+        row_2 = partial_fmt['sections'][0]['rows'][1]
+        self.assertEqual(row_1['answer_text'], 'Block 01: 10')
+        self.assertFalse(row_2['has_answer'])
+        self.assertEqual(row_2['answer_text'], '—')
+
+        # Flat submission when no matching section schema exists
+        flat_fmt = format_submission_answers({}, {'Voltage': 230, 'Reading 1': 'Normal'}, 'Battery Form')
+        self.assertTrue(flat_fmt['has_answers'])
+        self.assertFalse(flat_fmt['is_structured'])
+        self.assertEqual([(r['label'], r['value']) for r in flat_fmt['flat_rows']], [('Voltage', '230'), ('Reading 1', 'Normal')])
+

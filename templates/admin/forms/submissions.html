@@ -31,7 +31,7 @@
                     <option value="">All Projects</option>
                     {% for project in projects %}
                         <option value="{{ project.id }}" {% if request.GET.project_id == project.id|stringformat:"s" %}selected{% endif %}>
-                            {{ project.client_name }}
+                            {{ project.project_name|default:project.client_name }}
                         </option>
                     {% endfor %}
                 </select>
@@ -59,9 +59,11 @@
                 <tr>
                     <th>Form ID</th>
                     <th>Project</th>
+                    <th>Activity</th>
                     <th>Employee Name</th>
                     <th>Form Name</th>
                     <th>Photo Evidence &amp; GPS</th>
+                    <th>Status</th>
                     <th>Submitted On</th>
                     <th class="text-end">Action</th>
                 </tr>
@@ -71,6 +73,14 @@
                     <tr {% if submission.is_flagged %}style="background-color: #FEF2F2;"{% endif %}>
                         <td>{{ submission.form_id }}</td>
                         <td>{{ submission.project_name|default:'—' }}</td>
+                        <td>
+                            {% if submission.is_activity_submission %}
+                                <div class="fw-semibold text-dark">{{ submission.activity_name }}</div>
+                                <small class="text-muted">Instance #{{ submission.instance_id }}</small>
+                            {% else %}
+                                <span class="text-muted small">—</span>
+                            {% endif %}
+                        </td>
                         <td>{{ submission.employee_name|default:'—' }}</td>
                         <td>{{ submission.form_name }}</td>
                         <td>
@@ -96,6 +106,21 @@
                                 <span class="text-muted small">—</span>
                             {% endif %}
                         </td>
+                        <td>
+                            {% if submission.submission_status == 'Completed' %}
+                                <span class="badge bg-success-subtle text-success border border-success-subtle">Completed</span>
+                            {% elif submission.submission_status == 'In Progress' %}
+                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle">In Progress</span>
+                            {% elif submission.submission_status == 'Pending' %}
+                                <span class="badge bg-warning-subtle text-dark border border-warning-subtle">Pending</span>
+                            {% elif submission.submission_status == 'Flagged' %}
+                                <span class="badge bg-danger-subtle text-danger border border-danger-subtle">Flagged</span>
+                            {% elif submission.submission_status == 'Unable to Complete' or submission.submission_status == 'Exception Reported' %}
+                                <span class="badge bg-danger-subtle text-danger border border-danger-subtle">{{ submission.submission_status }}</span>
+                            {% else %}
+                                <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle">{{ submission.submission_status|default:'Submitted' }}</span>
+                            {% endif %}
+                        </td>
                         <td>{{ submission.created_at|date:"d M Y, h:i A" }}</td>
                         <td class="text-end text-nowrap">
                             {% if submission.is_flagged %}
@@ -110,7 +135,7 @@
                     </tr>
                 {% empty %}
                     <tr>
-                        <td colspan="7" class="text-center text-muted py-4">No submissions found.</td>
+                        <td colspan="9" class="text-center text-muted py-4">No submissions found.</td>
                     </tr>
                 {% endfor %}
             </tbody>

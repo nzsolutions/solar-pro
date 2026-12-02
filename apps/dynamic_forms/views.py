@@ -1,13 +1,20 @@
 import json
 from datetime import datetime, timedelta
+from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import render, redirect, get_object_or_404
 from django.http import JsonResponse
 from django.contrib import messages
 from django.views.decorators.csrf import csrf_exempt
 from apps.authentication.decorators import admin_required
 from apps.dynamic_forms.models import DynamicForm, FormSubmission, DashboardConfig, DynamicDashboardSectionMaster
-from apps.dynamic_forms.flag_service import evaluate_form_submission
-from apps.operations.models import Project
+from apps.dynamic_forms.flag_service import (
+    evaluate_form_submission,
+    format_submission_answers,
+    get_instance_flag_details,
+    _parse_json_dict,
+)
+from apps.operations.models import Project, ProjectActivityInstance
 from apps.employees.models import Employee
 
 
@@ -220,54 +227,159 @@ def forms_destroy(request, id):
 # ==========================================
 # 2. FORM SUBMISSIONS
 # ==========================================
+def _reconcile_unlinked_activity_submissions(company_id):
+    """
+    Ensures any ProjectActivityInstance with submitted form data and an attached
+    DynamicForm (on ProjectActivity or ActivityMaster) is linked to a single
+    FormSubmission record so it appears in Admin -> Form Submissions without duplicates.
+    """
+    unlinked_qs = (
+        ProjectActivityInstance.objects.filter(
+            Q(company_id=company_id) | Q(project__company_id=company_id),
+            form_submission__isnull=True,
+        )
+        .exclude(submission_data={})
+        .exclude(submission_data__isnull=True)
+        .select_related('project', 'activity', 'activity__form', 'project_activity', 'project_activity__form')
+    )
+
+    for inst in unlinked_qs:
+        sub_data = _parse_json_dict(inst.submission_data)
+        if not sub_data:
+            continue
+
+        form = inst.project_activity.form or (inst.activity.form if inst.activity else None)
+        if not form and sub_data.get('form_id') and str(sub_data.get('form_id')).isdigit():
+            form = DynamicForm.objects.filter(id=int(sub_data['form_id'])).first()
+        if not form:
+            continue
+
+        with transaction.atomic():
+            locked_inst = ProjectActivityInstance.objects.select_for_update().filter(id=inst.id).first()
+            if not locked_inst or locked_inst.form_submission_id is not None:
+                continue
+
+            is_flg, flg_dets = evaluate_form_submission(form.form_schema, sub_data)
+            emp_id = locked_inst.submitted_by_id or locked_inst.assigned_employee_id or 0
+            sub_company_id = (
+                locked_inst.company_id
+                or (locked_inst.project.company_id if locked_inst.project else None)
+                or company_id
+            )
+            sub = FormSubmission.objects.create(
+                company_id=sub_company_id,
+                form_id=form.id,
+                project_id=locked_inst.project_id,
+                emp_id=emp_id,
+                submission_data=sub_data,
+                is_flagged=is_flg,
+                flagged_details=flg_dets,
+            )
+            orig_dt = locked_inst.submitted_at or locked_inst.updated_at or locked_inst.created_at
+            if orig_dt:
+                FormSubmission.objects.filter(id=sub.id).update(created_at=orig_dt)
+
+            locked_inst.form_submission = sub
+            locked_inst.save(update_fields=['form_submission', 'updated_at'])
+
+
 @admin_required
 def form_submissions_index(request):
-    company_id = request.session.get('company_id', 1)
-    subs_qs = FormSubmission.objects.filter(company_id=company_id).order_by('-created_at')
+    company_id = request.session.get('company_id') or 1
+    _reconcile_unlinked_activity_submissions(company_id)
+
+    activity_sub_ids = list(
+        ProjectActivityInstance.objects.filter(
+            Q(company_id=company_id) | Q(project__company_id=company_id),
+            form_submission_id__isnull=False,
+        ).values_list('form_submission_id', flat=True)
+    )
+
+    subs_qs = FormSubmission.objects.filter(
+        Q(company_id=company_id) | Q(id__in=activity_sub_ids)
+    ).order_by('-created_at', '-id')
 
     # Filters
     emp_search = request.GET.get('employee_name', '').strip().lower()
     proj_filter = request.GET.get('project_id')
+    form_filter = request.GET.get('form_id')
     date_from = request.GET.get('date_from')
     date_to = request.GET.get('date_to')
 
     if proj_filter and proj_filter.isdigit():
         subs_qs = subs_qs.filter(project_id=int(proj_filter))
+    if form_filter and form_filter.isdigit():
+        subs_qs = subs_qs.filter(form_id=int(form_filter))
     if date_from:
         subs_qs = subs_qs.filter(created_at__date__gte=date_from)
     if date_to:
         subs_qs = subs_qs.filter(created_at__date__lte=date_to)
 
+    subs_list = list(subs_qs)
+    sub_ids = [s.id for s in subs_list]
+
+    linked_instances = (
+        ProjectActivityInstance.objects.filter(form_submission_id__in=sub_ids)
+        .select_related('project', 'activity', 'assigned_employee', 'submitted_by')
+        .prefetch_related('photos')
+    ) if sub_ids else []
+    sub_to_instance = {inst.form_submission_id: inst for inst in linked_instances}
+
     forms_map = {f.id: f.form_name for f in DynamicForm.objects.all()}
     emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: p.client_name for p in Project.objects.all()}
+    projs_map = {p.id: (p.project_name or p.client_name) for p in Project.objects.all()}
 
     submissions = []
-    for sub in subs_qs:
-        emp_name = emps_map.get(sub.emp_id, '—')
+    for sub in subs_list:
+        inst = sub_to_instance.get(sub.id)
+        emp_name = emps_map.get(sub.emp_id)
+        if not emp_name and inst:
+            if inst.submitted_by:
+                emp_name = inst.submitted_by.name
+            elif inst.assigned_employee:
+                emp_name = inst.assigned_employee.name
+        emp_name = emp_name or '—'
+
         if emp_search and emp_search not in emp_name.lower():
             continue
 
-        sub_data = sub.submission_data if isinstance(sub.submission_data, dict) else {}
-        if isinstance(sub.submission_data, str):
-            try:
-                sub_data = json.loads(sub.submission_data)
-            except Exception:
-                sub_data = {}
-
+        sub_data = _parse_json_dict(sub.submission_data)
         photo_ev = sub_data.get('photo_evidence', {}) if isinstance(sub_data, dict) else {}
-        before_cnt = len(photo_ev.get('before_photos', []))
-        after_cnt = len(photo_ev.get('after_photos', []))
+        before_cnt = len(photo_ev.get('before_photos', [])) if isinstance(photo_ev, dict) else 0
+        after_cnt = len(photo_ev.get('after_photos', [])) if isinstance(photo_ev, dict) else 0
         gps_info = sub_data.get('gps_coordinates') if isinstance(sub_data, dict) else None
-        has_gps = bool(gps_info and gps_info.get('latitude'))
+        has_gps = bool(isinstance(gps_info, dict) and gps_info.get('latitude'))
+
+        if inst:
+            inst_photos = list(inst.photos.all())
+            if before_cnt == 0:
+                before_cnt = sum(1 for p in inst_photos if p.photo_stage == 'Before')
+            if after_cnt == 0:
+                after_cnt = sum(1 for p in inst_photos if p.photo_stage == 'After')
+            if not has_gps:
+                has_gps = any(p.latitude is not None and p.longitude is not None for p in inst_photos)
+
+        project_name = projs_map.get(sub.project_id, '—')
+        if project_name == '—' and inst and inst.project:
+            project_name = inst.project.project_name or inst.project.client_name
+
+        activity_name = inst.activity.activity_title if inst and inst.activity else '—'
+        submission_status = inst.status if inst else ('Flagged' if getattr(sub, 'is_flagged', False) else 'Submitted')
+        submitted_dt = (inst.submitted_at if inst and inst.submitted_at else sub.created_at)
 
         submissions.append({
             'id': sub.id,
             'form_id': sub.form_id,
             'form_name': forms_map.get(sub.form_id, f"Form #{sub.form_id}"),
             'employee_name': emp_name,
-            'project_name': projs_map.get(sub.project_id, '—'),
-            'created_at': sub.created_at,
+            'project_name': project_name,
+            'activity_name': activity_name,
+            'activity_id': inst.activity_id if inst else None,
+            'instance_id': inst.id if inst else None,
+            'scheduled_date': inst.scheduled_date if inst else None,
+            'submission_status': submission_status,
+            'is_activity_submission': bool(inst),
+            'created_at': submitted_dt,
             'before_photos_count': before_cnt,
             'after_photos_count': after_cnt,
             'has_gps': has_gps,
@@ -276,7 +388,7 @@ def form_submissions_index(request):
             'flagged_details': getattr(sub, 'flagged_details', []) or [],
         })
 
-    projects = Project.objects.order_by('client_name')
+    projects = Project.objects.order_by('project_name', 'client_name')
 
     return render(request, 'admin/forms/submissions.html', {
         'submissions': submissions,
@@ -290,33 +402,91 @@ def form_submissions_edit(request, id):
     form = get_object_or_404(DynamicForm, id=submission.form_id)
     employee = Employee.objects.filter(id=submission.emp_id).first()
     project = Project.objects.filter(id=submission.project_id).first()
+    linked_instance = (
+        ProjectActivityInstance.objects.filter(form_submission_id=submission.id)
+        .select_related('project', 'activity', 'project_activity', 'project_activity__form', 'assigned_employee', 'submitted_by')
+        .prefetch_related('photos')
+        .first()
+    )
 
-    schema = form.form_schema if isinstance(form.form_schema, dict) else json.loads(form.form_schema or '{}')
-    answers = submission.submission_data if isinstance(submission.submission_data, dict) else json.loads(submission.submission_data or '{}')
+    schema = _parse_json_dict(form.form_schema)
+    answers = _parse_json_dict(submission.submission_data)
 
     photo_evidence = answers.get('photo_evidence', {}) if isinstance(answers, dict) else {}
-    before_photos = photo_evidence.get('before_photos', [])
-    after_photos = photo_evidence.get('after_photos', [])
+    before_photos = list(photo_evidence.get('before_photos', [])) if isinstance(photo_evidence, dict) else []
+    after_photos = list(photo_evidence.get('after_photos', [])) if isinstance(photo_evidence, dict) else []
     field_photos = answers.get('field_photos', {}) if isinstance(answers, dict) else {}
     gps_coordinates = answers.get('gps_coordinates') if isinstance(answers, dict) else None
     timestamps = answers.get('timestamps') if isinstance(answers, dict) else None
     fields_dict = answers.get('fields', {}) if isinstance(answers, dict) else {}
     inspection_details = answers.get('inspection_details', {}) if isinstance(answers, dict) else {}
 
+    if linked_instance:
+        inst_photos = list(linked_instance.photos.all())
+        if not before_photos:
+            before_photos = [
+                {
+                    'url': f'/media/{p.photo_file}',
+                    'filename': f'Before Photo #{p.id}',
+                    'timestamp': p.capture_timestamp.strftime('%d %b %Y, %I:%M %p') if p.capture_timestamp else (p.created_at.strftime('%d %b %Y, %I:%M %p') if p.created_at else 'Captured'),
+                }
+                for p in inst_photos if p.photo_stage == 'Before'
+            ]
+        if not after_photos:
+            after_photos = [
+                {
+                    'url': f'/media/{p.photo_file}',
+                    'filename': f'After Photo #{p.id}',
+                    'timestamp': p.capture_timestamp.strftime('%d %b %Y, %I:%M %p') if p.capture_timestamp else (p.created_at.strftime('%d %b %Y, %I:%M %p') if p.created_at else 'Captured'),
+                }
+                for p in inst_photos if p.photo_stage == 'After'
+            ]
+        if not gps_coordinates:
+            for p in inst_photos:
+                if p.latitude is not None and p.longitude is not None:
+                    gps_coordinates = {'latitude': float(p.latitude), 'longitude': float(p.longitude)}
+                    break
+
+    formatted_submission = format_submission_answers(schema, answers, form.form_name)
+    flagged_checkpoints = (
+        get_instance_flag_details(linked_instance)
+        if linked_instance
+        else (submission.flagged_details if submission.is_flagged else [])
+    )
+
+    resolved_emp_name = employee.name if employee else (
+        linked_instance.submitted_by.name if linked_instance and linked_instance.submitted_by else (
+            linked_instance.assigned_employee.name if linked_instance and linked_instance.assigned_employee else '—'
+        )
+    )
+    resolved_project_name = (
+        (project.project_name or project.client_name) if project else (
+            (linked_instance.project.project_name or linked_instance.project.client_name)
+            if linked_instance and linked_instance.project else '—'
+        )
+    )
+
     return render(request, 'admin/forms/submission-edit.html', {
         'submission': submission,
         'form': form,
-        'employee_name': employee.name if employee else '—',
-        'project_name': project.client_name if project else '—',
+        'linked_instance': linked_instance,
+        'activity_name': linked_instance.activity.activity_title if linked_instance and linked_instance.activity else None,
+        'submission_status': linked_instance.status if linked_instance else ('Flagged' if submission.is_flagged else 'Submitted'),
+        'employee_name': resolved_emp_name,
+        'project_name': resolved_project_name,
         'schema': schema,
         'answers': answers,
+        'schema_json': json.dumps(schema),
+        'answers_json': json.dumps(answers),
+        'formattedSubmission': formatted_submission,
+        'flaggedCheckpoints': flagged_checkpoints,
         'before_photos': before_photos,
         'after_photos': after_photos,
         'field_photos': field_photos,
         'gps_coordinates': gps_coordinates,
         'timestamps': timestamps,
         'fields_dict': fields_dict,
-        'inspection_details': inspection_details
+        'inspection_details': inspection_details,
     })
 
 

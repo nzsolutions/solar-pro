@@ -20,7 +20,7 @@ from apps.inventory.models import OpeningStock, StockCategory, AssignedStock
 from apps.expenses.models import Expense
 from apps.masters.models import SiteMaster, DocumentTypeMaster, DesignationMaster, ActivityMaster
 from apps.dynamic_forms.models import DynamicForm
-from apps.dynamic_forms.flag_service import get_instance_flag_details
+from apps.dynamic_forms.flag_service import get_instance_flag_details, format_submission_answers
 from apps.operations.models import (
     Project,
     ProjectDocument,
@@ -1179,6 +1179,7 @@ def project_activity_instance_detail(request, instance_id):
         ProjectActivityInstance.objects.select_related(
             'project',
             'activity',
+            'activity__form',
             'project_activity',
             'project_activity__form',
             'assigned_employee',
@@ -1194,6 +1195,19 @@ def project_activity_instance_detail(request, instance_id):
     issues = list(instance.issues.all().order_by('-created_at'))
 
     attached_form = instance.project_activity.form
+    if not attached_form and instance.form_submission_id:
+        attached_form = DynamicForm.objects.filter(id=instance.form_submission.form_id).first()
+    if not attached_form:
+        attached_form = instance.activity.form
+
+    raw_submission = instance.submission_data or (
+        instance.form_submission.submission_data if instance.form_submission else {}
+    )
+    formatted_submission = format_submission_answers(
+        attached_form.form_schema if attached_form else {},
+        raw_submission,
+        attached_form.form_name if attached_form else '',
+    )
     flagged_checkpoints = get_instance_flag_details(instance)
 
     return render(request, 'admin/operation/project_activity_detail_modal.html', {
@@ -1204,6 +1218,7 @@ def project_activity_instance_detail(request, instance_id):
         'issues': issues,
         'attachedForm': attached_form,
         'flaggedCheckpoints': flagged_checkpoints,
+        'formattedSubmission': formatted_submission,
     })
 
 

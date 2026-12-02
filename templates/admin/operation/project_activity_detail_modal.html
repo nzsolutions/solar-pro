@@ -196,48 +196,12 @@
             </h6>
             {% if attachedForm %}
                 <span class="badge bg-light text-secondary border">Form: {{ attachedForm.form_name }}</span>
+            {% elif formattedSubmission.form_name %}
+                <span class="badge bg-light text-secondary border">Form: {{ formattedSubmission.form_name }}</span>
             {% endif %}
         </div>
 
-        {% if instance.submission_data %}
-            <div class="p-3 border rounded bg-white">
-                <div class="table-responsive">
-                    <table class="table table-sm table-bordered mb-0">
-                        <thead class="table-light">
-                            <tr style="font-size: 0.8rem;">
-                                <th>Field / Item</th>
-                                <th>Submitted Value / Answer</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for key, val in instance.submission_data.items %}
-                            <tr>
-                                <td class="fw-semibold text-dark" style="width: 40%; font-size: 0.85rem;">{{ key }}</td>
-                                <td style="font-size: 0.85rem;">
-                                    {% if val|stringformat:"s" == "True" or val|stringformat:"s" == "true" or val|stringformat:"s" == "yes" or val|stringformat:"s" == "Yes" %}
-                                        <span class="badge bg-success-subtle text-success">Yes</span>
-                                    {% elif val|stringformat:"s" == "False" or val|stringformat:"s" == "false" or val|stringformat:"s" == "no" or val|stringformat:"s" == "No" %}
-                                        <span class="badge bg-danger-subtle text-danger">No</span>
-                                    {% else %}
-                                        {{ val }}
-                                    {% endif %}
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        {% elif instance.form_submission %}
-            <div class="p-3 border rounded bg-white small">
-                <strong>Submission #{{ instance.form_submission.id }}:</strong>
-                <pre class="bg-light p-2 rounded mt-2 mb-0" style="font-size: 0.8rem;">{{ instance.form_submission.submission_data }}</pre>
-            </div>
-        {% else %}
-            <div class="p-3 border rounded bg-light text-muted small fst-italic">
-                No dynamic form submission recorded yet for this occurrence.
-            </div>
-        {% endif %}
+        {% include 'admin/forms/_formatted_answers.html' with formatted_submission=formattedSubmission %}
     </div>
 
     <!-- Exception / Issue Reports -->
