@@ -2502,7 +2502,9 @@ def submit_activity_form(request):
         return _activity_error_response('Invalid instance_id.', 422)
 
     try:
-        inst = ProjectActivityInstance.objects.filter(id=parsed_instance_id).select_related('project', 'project_activity', 'activity').first()
+        inst = ProjectActivityInstance.objects.filter(id=parsed_instance_id).select_related(
+            'project', 'project_activity', 'project_activity__form', 'activity', 'activity__form', 'form_submission'
+        ).first()
         if not inst:
             return JsonResponse({'success': False, 'message': 'Activity instance not found.'}, status=404)
 
@@ -2510,20 +2512,19 @@ def submit_activity_form(request):
         if not allowed:
             return _activity_error_response(auth_err, 403)
 
-        form = inst.project_activity.form
-        form_submission = None
+        if isinstance(submission_data, str):
+            try:
+                parsed_sub = json.loads(submission_data)
+                submission_dict = parsed_sub if isinstance(parsed_sub, dict) else {}
+            except Exception:
+                submission_dict = {}
+        elif isinstance(submission_data, dict):
+            submission_dict = submission_data
+        else:
+            submission_dict = {}
 
-        if form:
-            is_flg, flg_dets = evaluate_form_submission(form.form_schema, submission_data)
-            form_submission = FormSubmission.objects.create(
-                company_id=employee.company_id,
-                form_id=form.id,
-                project_id=inst.project_id,
-                emp_id=employee.id,
-                submission_data=submission_data,
-                is_flagged=is_flg,
-                flagged_details=flg_dets
-            )
+        form = inst.project_activity.form or (inst.activity.form if inst.activity else None)
+        form_submission = inst.form_submission
 
         # Business exception rule check if ActivityFormConfiguration exists
         builder_config = ActivityFormConfiguration.objects.filter(activity=inst.activity).first()
@@ -2531,17 +2532,41 @@ def submit_activity_form(request):
         if builder_config:
             dict_rep = ActivityFormService.form_to_dict(builder_config)
             fields_config = dict_rep.get('fields', [])
-            eval_res = ActivityFormService.evaluate_submission(fields_config, submission_data if isinstance(submission_data, dict) else {})
+            eval_res = ActivityFormService.evaluate_submission(fields_config, submission_dict)
             validation_result = {
                 'status': 'error' if not eval_res.get('is_valid') else ('exception' if eval_res.get('has_exceptions') else 'valid'),
                 'errors': eval_res.get('validation_errors', {}),
                 'exceptions': eval_res.get('exceptions', []),
             }
 
-        inst.form_submission = form_submission
-        inst.submission_data = submission_data if isinstance(submission_data, dict) else {}
-        inst.validation_result = validation_result
-        inst.save(update_fields=['form_submission', 'submission_data', 'validation_result', 'updated_at'])
+        with transaction.atomic():
+            if form:
+                is_flg, flg_dets = evaluate_form_submission(form.form_schema, submission_dict)
+                target_company_id = inst.company_id or (inst.project.company_id if inst.project else None) or employee.company_id
+                if form_submission:
+                    form_submission.company_id = target_company_id
+                    form_submission.form_id = form.id
+                    form_submission.project_id = inst.project_id
+                    form_submission.emp_id = employee.id
+                    form_submission.submission_data = submission_dict
+                    form_submission.is_flagged = is_flg
+                    form_submission.flagged_details = flg_dets
+                    form_submission.save()
+                else:
+                    form_submission = FormSubmission.objects.create(
+                        company_id=target_company_id,
+                        form_id=form.id,
+                        project_id=inst.project_id,
+                        emp_id=employee.id,
+                        submission_data=submission_dict,
+                        is_flagged=is_flg,
+                        flagged_details=flg_dets
+                    )
+
+            inst.form_submission = form_submission
+            inst.submission_data = submission_dict
+            inst.validation_result = validation_result
+            inst.save(update_fields=['form_submission', 'submission_data', 'validation_result', 'updated_at'])
 
         return JsonResponse({
             'success': True,

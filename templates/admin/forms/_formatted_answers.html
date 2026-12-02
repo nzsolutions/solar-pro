@@ -1,0 +1,88 @@
+{% if formatted_submission and formatted_submission.has_answers %}
+    {% if formatted_submission.is_structured %}
+        <div class="d-flex flex-column gap-3">
+            {% for sec in formatted_submission.sections %}
+            <div class="border rounded bg-white overflow-hidden">
+                <div class="px-3 py-2 bg-light border-bottom d-flex justify-content-between align-items-center">
+                    <span class="fw-bold text-dark small">
+                        <i class="bi bi-folder2-open text-primary me-1"></i>
+                        Section {{ sec.sr_no }}: {{ sec.name }}
+                    </span>
+                    <span class="text-muted" style="font-size: 0.75rem;">{{ sec.rows|length }} checkpoint{{ sec.rows|length|pluralize }}</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered align-middle mb-0">
+                        <thead class="table-light">
+                            <tr style="font-size: 0.78rem;">
+                                <th class="text-center" style="width: 55px;">#</th>
+                                <th style="width: 32%;">Checkpoint Name</th>
+                                <th class="text-center" style="width: 14%;">Check Type</th>
+                                <th class="text-center" style="width: 12%;">Unit</th>
+                                <th>Submitted Answer</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in sec.rows %}
+                            <tr>
+                                <td class="text-center text-muted" style="font-size: 0.82rem;">{{ row.sr_no }}</td>
+                                <td class="fw-semibold text-dark" style="font-size: 0.85rem;">{{ row.checkpoint_name }}</td>
+                                <td class="text-center" style="font-size: 0.8rem;">
+                                    <span class="badge bg-light text-secondary border">{{ row.check_type_label }}</span>
+                                </td>
+                                <td class="text-center text-muted" style="font-size: 0.84rem;">{{ row.unit|default:'—' }}</td>
+                                <td style="font-size: 0.85rem;">
+                                    {% if row.cell_items %}
+                                        <div class="d-flex flex-wrap gap-1 align-items-center">
+                                            {% for cell in row.cell_items %}
+                                                <span class="badge {% if cell.is_nok %}bg-danger-subtle text-danger border border-danger-subtle{% elif cell.is_ok %}bg-success-subtle text-success border border-success-subtle{% else %}bg-light text-dark border{% endif %} fw-normal px-2 py-1" style="font-size: 0.8rem; white-space: normal; text-align: left;">
+                                                    {% if cell.column %}<strong class="me-1">{{ cell.column }}:</strong>{% endif %}<span class="fw-semibold">{{ cell.value }}</span>
+                                                </span>
+                                            {% endfor %}
+                                        </div>
+                                    {% else %}
+                                        <span class="text-muted fst-italic">—</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    {% else %}
+        <div class="p-3 border rounded bg-white">
+            <div class="table-responsive">
+                <table class="table table-sm table-bordered align-middle mb-0">
+                    <thead class="table-light">
+                        <tr style="font-size: 0.8rem;">
+                            <th style="width: 40%;">Checkpoint / Field</th>
+                            <th>Submitted Answer</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in formatted_submission.flat_rows %}
+                        <tr>
+                            <td class="fw-semibold text-dark" style="font-size: 0.85rem;">{{ row.label }}</td>
+                            <td style="font-size: 0.85rem;">
+                                {% if row.is_ok %}
+                                    <span class="badge bg-success-subtle text-success border border-success-subtle">{{ row.value }}</span>
+                                {% elif row.is_nok %}
+                                    <span class="badge bg-danger-subtle text-danger border border-danger-subtle">{{ row.value }}</span>
+                                {% else %}
+                                    {{ row.value }}
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    {% endif %}
+{% else %}
+    <div class="p-3 border rounded bg-light text-muted small fst-italic">
+        No dynamic form submission recorded yet for this occurrence.
+    </div>
+{% endif %}

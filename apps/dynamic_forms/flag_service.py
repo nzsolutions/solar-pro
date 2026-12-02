@@ -585,3 +585,329 @@ def get_instance_flag_details(instance):
         })
 
     return normalized
+
+
+_RESERVED_SUB_KEYS = {
+    'columns', 'sections', 'photo_evidence', 'gps_coordinates', 'timestamps',
+    'values', 'fields', 'answers', 'inspection_details', 'field_photos',
+    'raw_data', 'form_id', 'form_name', 'flag', 'flags', 'photo_settings',
+    'form_type', 'version',
+}
+
+_INTERNAL_ROW_KEYS = {'flag', 'checkpoint_id', 'id', 'sr_no'}
+
+
+def _format_scalar_value(val):
+    if val is None:
+        return ''
+    if isinstance(val, bool):
+        return 'Yes' if val else 'No'
+    if isinstance(val, (list, tuple)):
+        parts = [_format_scalar_value(x) for x in val]
+        return ', '.join(p for p in parts if p)
+    if isinstance(val, dict):
+        parts = []
+        for k, v in val.items():
+            k_str = str(k).strip()
+            if k_str.lower() in _INTERNAL_ROW_KEYS:
+                continue
+            v_str = _format_scalar_value(v)
+            if v_str:
+                parts.append(f'{k_str}: {v_str}' if k_str else v_str)
+        return ', '.join(parts)
+    return str(val).strip()
+
+
+def _extract_row_answer_payload(row):
+    if not isinstance(row, dict):
+        return None
+    if 'answers' in row and row['answers'] is not None:
+        return row['answers']
+    if 'values' in row and row['values'] is not None:
+        return row['values']
+    if 'value' in row:
+        return row['value']
+    if 'answer' in row:
+        return row['answer']
+    return None
+
+
+def _build_cell_items(row_ans, columns):
+    if row_ans is None:
+        return []
+
+    cells = []
+    if isinstance(row_ans, dict):
+        seen_cols = set()
+        ordered_keys = []
+        for col in columns:
+            if col in row_ans:
+                ordered_keys.append(col)
+                seen_cols.add(col)
+        for k in row_ans.keys():
+            if k not in seen_cols:
+                ordered_keys.append(k)
+
+        for col_key in ordered_keys:
+            col_label = str(col_key).strip()
+            if col_label.lower() in _INTERNAL_ROW_KEYS:
+                continue
+            val_str = _format_scalar_value(row_ans[col_key])
+            if not val_str:
+                continue
+            upper_val = val_str.upper()
+            cells.append({
+                'column': col_label,
+                'value': val_str,
+                'is_ok': upper_val in ('OK', 'YES'),
+                'is_nok': upper_val in ('NOK', 'NO'),
+            })
+        return cells
+
+    val_str = _format_scalar_value(row_ans)
+    if not val_str:
+        return []
+    upper_val = val_str.upper()
+    return [{
+        'column': '',
+        'value': val_str,
+        'is_ok': upper_val in ('OK', 'YES'),
+        'is_nok': upper_val in ('NOK', 'NO'),
+    }]
+
+
+def format_submission_answers(form_schema, submission_data, form_name=''):
+    """
+    Normalizes Dynamic Form submission_data against its saved form_schema into a
+    human-readable section/checkpoint layout (with Check Type, Unit, and column-wise answers)
+    without exposing raw JSON/dicts/internal IDs.
+    """
+    schema = _parse_json_dict(form_schema)
+    sub_dict = _parse_json_dict(submission_data)
+    resolved_form_name = (form_name or sub_dict.get('form_name') or '').strip()
+
+    empty_result = {
+        'has_answers': False,
+        'form_name': resolved_form_name,
+        'is_structured': False,
+        'columns': [],
+        'sections': [],
+        'flat_rows': [],
+    }
+    if not sub_dict:
+        return empty_result
+
+    raw_cols = (
+        schema.get('columns')
+        if isinstance(schema.get('columns'), list) and schema.get('columns')
+        else (sub_dict.get('columns') if isinstance(sub_dict.get('columns'), list) else [])
+    )
+    columns = [str(c).strip() for c in raw_cols if c is not None and str(c).strip()]
+
+    # Build lookup tables from submitted matrix sections (if present)
+    sub_sections = sub_dict.get('sections') if isinstance(sub_dict.get('sections'), list) else []
+    sub_by_id = {}
+    sub_by_sec_name = {}
+    sub_by_name = {}
+    sub_by_pos = {}
+
+    for s_idx, sec in enumerate(sub_sections):
+        if not isinstance(sec, dict):
+            continue
+        sec_name = (sec.get('name') or '').strip()
+        sec_low = sec_name.lower()
+        rows = sec.get('rows') if isinstance(sec.get('rows'), list) else []
+        for r_idx, row in enumerate(rows):
+            if not isinstance(row, dict):
+                continue
+            r_id = str(row.get('id') or row.get('checkpoint_id') or '').strip()
+            r_name = (row.get('name') or row.get('label') or row.get('field_label') or '').strip()
+            r_low = r_name.lower()
+            ans_payload = _extract_row_answer_payload(row)
+            if ans_payload is None:
+                continue
+
+            if r_id:
+                sub_by_id[r_id] = ans_payload
+            if sec_low and r_low:
+                sub_by_sec_name[(sec_low, r_low)] = ans_payload
+            if r_low and r_low not in sub_by_name:
+                sub_by_name[r_low] = ans_payload
+            sub_by_pos[(s_idx, r_idx)] = (r_low, ans_payload)
+
+    # Build flat key-value lookups (for builder / key-value submissions)
+    flat_by_key = {}
+    flat_col_by_key = {}
+    flat_ordered = []
+    seen_flat_keys = set()
+
+    flat_sources = []
+    for key in ('values', 'fields', 'answers', 'inspection_details'):
+        sub_part = sub_dict.get(key)
+        if isinstance(sub_part, dict):
+            flat_sources.append(sub_part)
+
+    top_level = {k: v for k, v in sub_dict.items() if str(k).strip() not in _RESERVED_SUB_KEYS}
+    if top_level:
+        flat_sources.append(top_level)
+
+    for source_dict in flat_sources:
+        for k, val in source_dict.items():
+            k_clean = str(k).strip()
+            if not k_clean or k_clean.lower() in _INTERNAL_ROW_KEYS:
+                continue
+            if '|' in k_clean:
+                row_part, col_part = [p.strip() for p in k_clean.split('|', 1)]
+                flat_col_by_key.setdefault(row_part, {})[col_part] = val
+                flat_col_by_key.setdefault(row_part.lower(), {})[col_part] = val
+            else:
+                flat_by_key[k_clean] = val
+                flat_by_key[k_clean.lower()] = val
+
+            if k_clean not in seen_flat_keys:
+                seen_flat_keys.add(k_clean)
+                flat_ordered.append((k_clean, val))
+
+    schema_sections = schema.get('sections') if isinstance(schema.get('sections'), list) else []
+
+    def _build_structured_sections(source_sections, allow_lookup=True):
+        rendered_sections = []
+        matched_rows_count = 0
+        any_answer_found = False
+
+        for s_idx, sec in enumerate(source_sections):
+            if not isinstance(sec, dict):
+                continue
+            sec_name = (sec.get('name') or f'Section {s_idx + 1}').strip()
+            sec_low = sec_name.lower()
+            rows = sec.get('rows') if isinstance(sec.get('rows'), list) else []
+            rendered_rows = []
+
+            for r_idx, row in enumerate(rows):
+                if not isinstance(row, dict):
+                    continue
+                cp_id = str(row.get('id') or row.get('checkpoint_id') or '').strip()
+                cp_name = (row.get('name') or row.get('label') or row.get('field_label') or '').strip()
+                if not cp_name and not cp_id:
+                    continue
+                cp_type = (row.get('type') or row.get('field_type') or 'text').strip().lower()
+                cp_settings = row.get('settings') if isinstance(row.get('settings'), dict) else {}
+                cp_unit = (row.get('unit') or cp_settings.get('unit') or '').strip()
+
+                row_ans = None
+                matched = False
+
+                if not allow_lookup:
+                    row_ans = _extract_row_answer_payload(row)
+                    matched = row_ans is not None
+                else:
+                    if cp_id and cp_id in sub_by_id:
+                        row_ans = sub_by_id[cp_id]
+                        matched = True
+                    elif sec_low and cp_name and (sec_low, cp_name.lower()) in sub_by_sec_name:
+                        row_ans = sub_by_sec_name[(sec_low, cp_name.lower())]
+                        matched = True
+                    elif cp_name and cp_name.lower() in sub_by_name:
+                        row_ans = sub_by_name[cp_name.lower()]
+                        matched = True
+                    elif (s_idx, r_idx) in sub_by_pos:
+                        sub_r_low, pos_ans = sub_by_pos[(s_idx, r_idx)]
+                        if not sub_r_low or not cp_name or sub_r_low == cp_name.lower():
+                            row_ans = pos_ans
+                            matched = True
+
+                    if not matched:
+                        if cp_id and cp_id in flat_col_by_key:
+                            row_ans = flat_col_by_key[cp_id]
+                            matched = True
+                        elif cp_name and cp_name.lower() in flat_col_by_key:
+                            row_ans = flat_col_by_key[cp_name.lower()]
+                            matched = True
+                        elif cp_id and cp_id in flat_by_key:
+                            row_ans = flat_by_key[cp_id]
+                            matched = True
+                        elif cp_name and cp_name.lower() in flat_by_key:
+                            row_ans = flat_by_key[cp_name.lower()]
+                            matched = True
+
+                if matched:
+                    matched_rows_count += 1
+
+                cell_items = _build_cell_items(row_ans, columns)
+                has_ans = len(cell_items) > 0
+                if has_ans:
+                    any_answer_found = True
+
+                answer_text = ', '.join(
+                    f"{c['column']}: {c['value']}" if c['column'] else c['value']
+                    for c in cell_items
+                ) if has_ans else '—'
+
+                rendered_rows.append({
+                    'sr_no': f'{s_idx + 1}.{r_idx + 1}',
+                    'checkpoint_name': cp_name or f'Checkpoint {r_idx + 1}',
+                    'check_type': cp_type,
+                    'check_type_label': get_check_type_label(cp_type),
+                    'unit': cp_unit or '—',
+                    'has_answer': has_ans,
+                    'cell_items': cell_items,
+                    'answer_text': answer_text,
+                })
+
+            if rendered_rows:
+                rendered_sections.append({
+                    'sr_no': s_idx + 1,
+                    'name': sec_name,
+                    'rows': rendered_rows,
+                })
+
+        return rendered_sections, matched_rows_count, any_answer_found
+
+    if schema_sections:
+        sections_out, matched_count, any_ans = _build_structured_sections(schema_sections, allow_lookup=True)
+        if matched_count > 0 and sections_out:
+            return {
+                'has_answers': any_ans or matched_count > 0,
+                'form_name': resolved_form_name,
+                'is_structured': True,
+                'columns': columns,
+                'sections': sections_out,
+                'flat_rows': [],
+            }
+
+    if sub_sections:
+        sections_out, matched_count, any_ans = _build_structured_sections(sub_sections, allow_lookup=False)
+        if sections_out and (any_ans or matched_count > 0):
+            return {
+                'has_answers': True,
+                'form_name': resolved_form_name,
+                'is_structured': True,
+                'columns': columns,
+                'sections': sections_out,
+                'flat_rows': [],
+            }
+
+    # Flat key-value fallback (never emit raw dicts/lists or technical wrapper keys)
+    flat_rows = []
+    for k_clean, val in flat_ordered:
+        val_str = _format_scalar_value(val)
+        upper_val = val_str.upper()
+        flat_rows.append({
+            'label': k_clean,
+            'value': val_str or '—',
+            'has_answer': bool(val_str),
+            'is_ok': upper_val in ('OK', 'YES'),
+            'is_nok': upper_val in ('NOK', 'NO'),
+        })
+
+    if flat_rows:
+        return {
+            'has_answers': True,
+            'form_name': resolved_form_name,
+            'is_structured': False,
+            'columns': [],
+            'sections': [],
+            'flat_rows': flat_rows,
+        }
+
+    return empty_result
