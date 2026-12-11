@@ -7,6 +7,7 @@ from django.http import JsonResponse
 from django.contrib import messages
 from django.views.decorators.csrf import csrf_exempt
 from apps.authentication.decorators import admin_required
+from apps.authentication.tenant import get_session_company_id, get_allowed_field_types_for_company
 from apps.dynamic_forms.models import DynamicForm, FormSubmission, DashboardConfig, DynamicDashboardSectionMaster
 from apps.dynamic_forms.flag_service import (
     evaluate_form_submission,
@@ -18,13 +19,29 @@ from apps.operations.models import Project, ProjectActivityInstance
 from apps.employees.models import Employee
 
 
+def _disallowed_matrix_types(company_id, schema_json):
+    """Returns sorted list of checkpoint types in schema_json that are disallowed by CompanyDynamicFormSetting."""
+    allowed = set(get_allowed_field_types_for_company(company_id))
+    sections = schema_json.get('sections', []) if isinstance(schema_json, dict) else []
+    disallowed = set()
+    for sec in sections:
+        for row in sec.get('rows', []):
+            rtype = (row.get('type') or 'text').strip().lower()
+            if rtype in ('visual', 'ok_nok'):
+                if not (allowed & {'visual', 'ok_nok', 'yes_no', 'boolean', 'select', 'radio'}):
+                    disallowed.add(rtype)
+            elif rtype not in allowed:
+                disallowed.add(rtype)
+    return sorted(disallowed)
+
+
 # ==========================================
 # 1. DYNAMIC FORMS CRUD
 # ==========================================
 @admin_required
 def forms_index(request):
-    company_id = request.session.get('company_id', 1)
-    projects_map = {p.id: p.client_name for p in Project.objects.all()}
+    company_id = get_session_company_id(request)
+    projects_map = {p.id: p.client_name for p in Project.objects.filter(company_id=company_id)}
 
     forms_qs = DynamicForm.objects.filter(company_id=company_id).order_by('-created_at')
     forms = []
@@ -45,17 +62,20 @@ def forms_index(request):
 
 @admin_required
 def forms_create(request):
-    projects = Project.objects.order_by('client_name')
+    company_id = get_session_company_id(request)
+    projects = Project.objects.filter(company_id=company_id).order_by('client_name')
     return render(request, 'admin/forms/builder.html', {
         'projects': projects,
         'form': None,
         'schema': json.dumps({'columns': [], 'sections': [], 'flags': []}),
         'selectedProjectIds': [],
+        'allowedFieldTypes': get_allowed_field_types_for_company(company_id),
     })
 
 
 @admin_required
 def forms_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         form_name = request.POST.get('form_name', '').strip()
         description = request.POST.get('description', '')
@@ -67,14 +87,21 @@ def forms_store(request):
         except Exception:
             schema_json = {'columns': [], 'sections': []}
 
-        p_ids = [int(x) for x in project_ids_raw if x.isdigit()]
+        disallowed = _disallowed_matrix_types(company_id, schema_json)
+        if disallowed:
+            messages.error(request, f'Field type(s) {", ".join(disallowed)} are disabled for your company by Super Admin.')
+            return redirect('admin_forms_create')
+
+        own_pids = set(Project.objects.filter(company_id=company_id).values_list('id', flat=True))
+        p_ids = [int(x) for x in project_ids_raw if x.isdigit() and int(x) in own_pids]
 
         DynamicForm.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             form_name=form_name,
             description=description,
             form_schema=schema_json,
             project_ids=p_ids,
+            version=1,
             is_active=1,
         )
 
@@ -85,7 +112,8 @@ def forms_store(request):
 
 @admin_required
 def forms_show(request, id):
-    form = get_object_or_404(DynamicForm, id=id)
+    company_id = get_session_company_id(request)
+    form = get_object_or_404(DynamicForm, id=id, company_id=company_id)
     schema = form.form_schema if isinstance(form.form_schema, dict) else json.loads(form.form_schema or '{}')
     if not isinstance(schema, dict):
         schema = {'columns': [], 'sections': []}
@@ -175,8 +203,9 @@ def forms_show(request, id):
 
 @admin_required
 def forms_edit(request, id):
-    form = get_object_or_404(DynamicForm, id=id)
-    projects = Project.objects.order_by('client_name')
+    company_id = get_session_company_id(request)
+    form = get_object_or_404(DynamicForm, id=id, company_id=company_id)
+    projects = Project.objects.filter(company_id=company_id).order_by('client_name')
     schema = form.form_schema if isinstance(form.form_schema, dict) else json.loads(form.form_schema or '{}')
     selected_pids = form.project_ids if isinstance(form.project_ids, list) else []
 
@@ -185,12 +214,14 @@ def forms_edit(request, id):
         'schema': json.dumps(schema),
         'projects': projects,
         'selectedProjectIds': selected_pids,
+        'allowedFieldTypes': get_allowed_field_types_for_company(company_id),
     })
 
 
 @admin_required
 def forms_update(request, id):
-    form = get_object_or_404(DynamicForm, id=id)
+    company_id = get_session_company_id(request)
+    form = get_object_or_404(DynamicForm, id=id, company_id=company_id)
     if request.method == 'POST':
         form_name = request.POST.get('form_name', '').strip()
         description = request.POST.get('description', '')
@@ -202,8 +233,16 @@ def forms_update(request, id):
         except Exception:
             schema_json = form.form_schema
 
-        p_ids = [int(x) for x in project_ids_raw if x.isdigit()]
+        disallowed = _disallowed_matrix_types(company_id, schema_json)
+        if disallowed:
+            messages.error(request, f'Field type(s) {", ".join(disallowed)} are disabled for your company by Super Admin.')
+            return redirect('admin_forms_edit', id=id)
 
+        own_pids = set(Project.objects.filter(company_id=company_id).values_list('id', flat=True))
+        p_ids = [int(x) for x in project_ids_raw if x.isdigit() and int(x) in own_pids]
+
+        if schema_json != form.form_schema:
+            form.version = (form.version or 1) + 1
         form.form_name = form_name
         form.description = description
         form.form_schema = schema_json
@@ -217,7 +256,8 @@ def forms_update(request, id):
 
 @admin_required
 def forms_destroy(request, id):
-    form = get_object_or_404(DynamicForm, id=id)
+    company_id = get_session_company_id(request)
+    form = get_object_or_404(DynamicForm, id=id, company_id=company_id)
     name = form.form_name
     form.delete()
     messages.success(request, f'Form "{name}" deleted successfully.')
@@ -325,9 +365,9 @@ def form_submissions_index(request):
     ) if sub_ids else []
     sub_to_instance = {inst.form_submission_id: inst for inst in linked_instances}
 
-    forms_map = {f.id: f.form_name for f in DynamicForm.objects.all()}
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: (p.project_name or p.client_name) for p in Project.objects.all()}
+    forms_map = {f.id: f.form_name for f in DynamicForm.objects.filter(company_id=company_id)}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    projs_map = {p.id: (p.project_name or p.client_name) for p in Project.objects.filter(company_id=company_id)}
 
     submissions = []
     for sub in subs_list:
@@ -388,7 +428,7 @@ def form_submissions_index(request):
             'flagged_details': getattr(sub, 'flagged_details', []) or [],
         })
 
-    projects = Project.objects.order_by('project_name', 'client_name')
+    projects = Project.objects.filter(company_id=company_id).order_by('project_name', 'client_name')
 
     return render(request, 'admin/forms/submissions.html', {
         'submissions': submissions,
@@ -398,18 +438,19 @@ def form_submissions_index(request):
 
 @admin_required
 def form_submissions_edit(request, id):
-    submission = get_object_or_404(FormSubmission, id=id)
-    form = get_object_or_404(DynamicForm, id=submission.form_id)
-    employee = Employee.objects.filter(id=submission.emp_id).first()
-    project = Project.objects.filter(id=submission.project_id).first()
+    company_id = get_session_company_id(request)
+    submission = get_object_or_404(FormSubmission, id=id, company_id=company_id)
+    form = get_object_or_404(DynamicForm, id=submission.form_id, company_id=company_id)
+    employee = Employee.objects.filter(id=submission.emp_id, company_id=company_id).first()
+    project = Project.objects.filter(id=submission.project_id, company_id=company_id).first()
     linked_instance = (
-        ProjectActivityInstance.objects.filter(form_submission_id=submission.id)
+        ProjectActivityInstance.objects.filter(form_submission_id=submission.id, company_id=company_id)
         .select_related('project', 'activity', 'project_activity', 'project_activity__form', 'assigned_employee', 'submitted_by')
         .prefetch_related('photos')
         .first()
     )
 
-    schema = _parse_json_dict(form.form_schema)
+    schema = _parse_json_dict(submission.form_schema_snapshot or form.form_schema)
     answers = _parse_json_dict(submission.submission_data)
 
     photo_evidence = answers.get('photo_evidence', {}) if isinstance(answers, dict) else {}
@@ -492,7 +533,8 @@ def form_submissions_edit(request, id):
 
 @admin_required
 def form_submissions_update(request, id):
-    submission = get_object_or_404(FormSubmission, id=id)
+    company_id = get_session_company_id(request)
+    submission = get_object_or_404(FormSubmission, id=id, company_id=company_id)
     if request.method == 'POST':
         sub_raw = request.POST.get('submission_data', '{}')
         try:
@@ -501,7 +543,7 @@ def form_submissions_update(request, id):
             sub_json = submission.submission_data
 
         submission.submission_data = sub_json
-        form = DynamicForm.objects.filter(id=submission.form_id).first()
+        form = DynamicForm.objects.filter(id=submission.form_id, company_id=company_id).first()
         if form:
             is_flg, flg_dets = evaluate_form_submission(form.form_schema, sub_json)
             submission.is_flagged = is_flg
@@ -571,7 +613,8 @@ def dashboard_section_store(request):
 def dashboard_section_delete(request, section_id):
     """AJAX: Delete a dashboard section."""
     if request.method == 'DELETE':
-        sec = DynamicDashboardSectionMaster.objects.filter(id=section_id).first()
+        company_id = get_session_company_id(request)
+        sec = DynamicDashboardSectionMaster.objects.filter(id=section_id, company_id=company_id).first()
         if not sec:
             return JsonResponse({'success': False, 'message': 'Section not found.'}, status=404)
         sec.delete()
@@ -581,7 +624,8 @@ def dashboard_section_delete(request, section_id):
 
 @admin_required
 def get_form_fields(request, formId):
-    form = DynamicForm.objects.filter(id=formId).first()
+    company_id = get_session_company_id(request)
+    form = DynamicForm.objects.filter(id=formId, company_id=company_id).first()
     if not form:
         return JsonResponse([], safe=False)
 
@@ -774,7 +818,8 @@ def dashboard_backup_section_store(request):
 @admin_required
 def dashboard_backup_section_delete(request, section_id):
     if request.method in ('DELETE', 'POST'):
-        sec = DynamicDashboardSectionMaster.objects.filter(id=section_id).first()
+        company_id = get_session_company_id(request)
+        sec = DynamicDashboardSectionMaster.objects.filter(id=section_id, company_id=company_id).first()
         if not sec:
             return JsonResponse({'success': False, 'message': 'Could not delete section'}, status=404)
         sec.delete()

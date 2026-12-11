@@ -1,10 +1,13 @@
 import os
 import uuid
 from django.shortcuts import render, redirect, get_object_or_404
+from django.db.models import Q
 from django.contrib import messages
 from django.conf import settings
 from apps.authentication.decorators import admin_required
+from apps.authentication.tenant import get_session_company_id
 from apps.authentication.hashers import LaravelBcryptPasswordHasher
+from apps.authentication.models import AdminUser
 from apps.employees.models import Employee
 from apps.masters.models import DesignationMaster
 
@@ -36,13 +39,14 @@ def handle_employee_document_uploads(request, existing_docs=None):
 
 @admin_required
 def employees_index(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
-    qs = Employee.objects.all()
+    qs = Employee.objects.filter(company_id=company_id)
 
     if search:
-        qs = qs.filter(name__icontains=search) | qs.filter(app_username__icontains=search)
+        qs = qs.filter(Q(name__icontains=search) | Q(app_username__icontains=search))
 
-    designations = DesignationMaster.objects.order_by('designation_name')
+    designations = DesignationMaster.objects.filter(company_id=company_id).order_by('designation_name')
     desig_map = {d.id: d.designation_name for d in designations}
 
     employees = []
@@ -67,6 +71,7 @@ def employees_index(request):
 
 @admin_required
 def employee_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
         role = request.POST.get('role')
@@ -80,14 +85,18 @@ def employee_store(request):
             messages.error(request, 'Please fill in all required fields.')
             return redirect('admin_employees_index')
 
-        if Employee.objects.filter(app_username=app_username).exists():
+        if not str(role).isdigit() or not DesignationMaster.objects.filter(id=int(role), company_id=company_id).exists():
+            messages.error(request, 'Invalid designation selected for your company.')
+            return redirect('admin_employees_index')
+
+        if Employee.objects.filter(app_username__iexact=app_username).exists() or AdminUser.objects.filter(email__iexact=app_username).exists():
             messages.error(request, f'Username "{app_username}" is already taken.')
             return redirect('admin_employees_index')
 
         documents = handle_employee_document_uploads(request)
 
         Employee.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             name=name,
             role=int(role),
             app_username=app_username,
@@ -112,8 +121,9 @@ def employee_store(request):
 
 @admin_required
 def employee_edit(request, id):
-    employee = get_object_or_404(Employee, id=id)
-    designations = DesignationMaster.objects.order_by('designation_name')
+    company_id = get_session_company_id(request)
+    employee = get_object_or_404(Employee, id=id, company_id=company_id)
+    designations = DesignationMaster.objects.filter(company_id=company_id).order_by('designation_name')
 
     return render(request, 'admin/master/editemployees.html', {
         'employee': employee,
@@ -125,7 +135,8 @@ def employee_edit(request, id):
 
 @admin_required
 def employee_update(request, id):
-    employee = get_object_or_404(Employee, id=id)
+    company_id = get_session_company_id(request)
+    employee = get_object_or_404(Employee, id=id, company_id=company_id)
 
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
@@ -137,7 +148,11 @@ def employee_update(request, id):
             messages.error(request, 'Please fill in all required fields.')
             return redirect('admin_employees_edit', id=id)
 
-        if Employee.objects.filter(app_username=app_username).exclude(id=id).exists():
+        if not str(role).isdigit() or not DesignationMaster.objects.filter(id=int(role), company_id=company_id).exists():
+            messages.error(request, 'Invalid designation selected for your company.')
+            return redirect('admin_employees_edit', id=id)
+
+        if Employee.objects.filter(app_username__iexact=app_username).exclude(id=id).exists() or AdminUser.objects.filter(email__iexact=app_username).exists():
             messages.error(request, f'Username "{app_username}" is already taken.')
             return redirect('admin_employees_edit', id=id)
 
@@ -173,7 +188,8 @@ def employee_update(request, id):
 
 @admin_required
 def employee_destroy(request, id):
-    employee = get_object_or_404(Employee, id=id)
+    company_id = get_session_company_id(request)
+    employee = get_object_or_404(Employee, id=id, company_id=company_id)
     employee.delete()
     messages.success(request, 'Employee removed successfully.')
     return redirect('admin_employees_index')

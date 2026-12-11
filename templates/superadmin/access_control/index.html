@@ -1,0 +1,344 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Access Control - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">Company Access Control</h3>
+        <p class="text-muted mb-0">Configure module availability and activity-level permissions per company</p>
+    </div>
+    {% if selected_company %}
+    <div class="d-flex flex-wrap gap-2">
+        <button type="button" id="restoreDefaultsBtn" class="btn btn-outline-secondary">
+            <i class="bi bi-arrow-counterclockwise me-1"></i> Restore Defaults
+        </button>
+        <button type="button" id="saveAccessControlBtn" class="btn btn-warning text-white fw-semibold px-4">
+            <i class="bi bi-check2-circle me-1"></i> Save Permissions
+        </button>
+    </div>
+    {% endif %}
+</div>
+
+<div class="card border-0 shadow-sm mb-4">
+    <div class="card-body">
+        <form method="get" class="row g-3 align-items-end">
+            <div class="col-md-5">
+                <label class="form-label fw-semibold">Select Company</label>
+                <select name="company_id" class="form-select" onchange="this.form.submit()">
+                    {% for c in companies %}
+                    <option value="{{ c.id }}" {% if selected_company and selected_company.id == c.id %}selected{% endif %}>
+                        {{ c.name }} ({{ c.code }}) — {{ c.status|title }}
+                    </option>
+                    {% empty %}
+                    <option value="">No companies available</option>
+                    {% endfor %}
+                </select>
+            </div>
+            {% if selected_company %}
+            <div class="col-md-7 d-flex flex-wrap gap-2 justify-content-md-end align-items-center">
+                <span class="badge bg-light text-dark border px-3 py-2">
+                    Modules Enabled: <strong id="enabledCounter">{{ enabled_total }}</strong> / {{ total_modules }}
+                </span>
+                <span class="badge {% if df_enabled %}bg-success-subtle text-success{% else %}bg-danger-subtle text-danger{% endif %} px-3 py-2">
+                    Dynamic Forms Feature: {% if df_enabled %}Enabled{% else %}Disabled{% endif %}
+                </span>
+                <button type="button" id="enableAllModulesBtn" class="btn btn-sm btn-outline-success">Enable All Core</button>
+                <button type="button" id="disableAllModulesBtn" class="btn btn-sm btn-outline-danger">Disable All</button>
+            </div>
+            {% endif %}
+        </form>
+    </div>
+</div>
+
+{% if discovered_items %}
+<div class="alert alert-warning border-0 shadow-sm mb-4">
+    <div class="d-flex align-items-start gap-2">
+        <i class="bi bi-radar fs-5 mt-1"></i>
+        <div class="flex-grow-1">
+            <div class="fw-bold">Automatically Discovered Modules / Unmapped Routes ({{ discovered_items|length }})</div>
+            <div class="small mb-2">
+                These modules or endpoints were detected automatically from the codebase and are set to <strong>Disabled by default</strong> for company safety until you authorize them below:
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+                {% for dm in discovered_items %}
+                <span class="badge bg-white text-dark border">
+                    <code>{{ dm.key }}</code> ({{ dm.routes|length }} endpoint{{ dm.routes|length|pluralize }})
+                </span>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+{% if selected_company %}
+<div id="accessControlMatrix" data-company-id="{{ selected_company.id }}">
+    {% for grp in module_groups %}
+    <div class="card border-0 shadow-sm mb-4 module-group-card" data-group="{{ grp.group_name }}">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+            <div class="d-flex align-items-center gap-2">
+                <h5 class="fw-bold mb-0">{{ grp.group_name }}</h5>
+                <span class="badge bg-light text-muted border">{{ grp.items|length }} module{{ grp.items|length|pluralize }}</span>
+            </div>
+            <div class="form-check form-switch mb-0">
+                <input class="form-check-input group-toggle" type="checkbox" role="switch"
+                       id="grp_toggle_{{ forloop.counter }}" {% if grp.all_enabled %}checked{% endif %}>
+                <label class="form-check-label small fw-semibold" for="grp_toggle_{{ forloop.counter }}">Enable Group</label>
+            </div>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-hover align-middle mb-0">
+                <thead class="table-light">
+                    <tr>
+                        <th style="width: 26%;">Module</th>
+                        <th style="width: 14%;">Module Status</th>
+                        <th style="width: 45%;">Permitted Activities</th>
+                        <th style="width: 15%;">Endpoints</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in grp.items %}
+                    <tr class="module-row" data-module-key="{{ item.key }}" data-is-core="{% if item.is_newly_discovered %}0{% else %}1{% endif %}">
+                        <td>
+                            <div class="fw-semibold">
+                                {{ item.label }}
+                                {% if item.is_newly_discovered %}
+                                <span class="badge bg-warning-subtle text-warning ms-1">New / Discovered</span>
+                                {% endif %}
+                            </div>
+                            <small class="text-muted"><code>{{ item.key }}</code></small>
+                        </td>
+                        <td>
+                            <div class="form-check form-switch">
+                                <input class="form-check-input module-enable-toggle" type="checkbox" role="switch"
+                                       id="mod_{{ item.key }}" {% if item.is_enabled %}checked{% endif %}>
+                                <label class="form-check-label small module-status-label" for="mod_{{ item.key }}">
+                                    {% if item.is_enabled %}Enabled{% else %}Disabled{% endif %}
+                                </label>
+                            </div>
+                        </td>
+                        <td>
+                            <div class="d-flex flex-wrap gap-3 actions-container">
+                                {% for act in item.supported_actions %}
+                                <div class="form-check mb-0">
+                                    <input class="form-check-input action-checkbox" type="checkbox"
+                                           value="{{ act.key }}" id="act_{{ item.key }}_{{ act.key }}"
+                                           {% if act.checked %}checked{% endif %}
+                                           {% if not item.is_enabled %}disabled{% endif %}>
+                                    <label class="form-check-label small" for="act_{{ item.key }}_{{ act.key }}">
+                                        {{ act.label }}
+                                    </label>
+                                </div>
+                                {% endfor %}
+                            </div>
+                        </td>
+                        <td>
+                            <span class="badge bg-light text-secondary border"
+                                  title="{% for rt in item.routes %}{{ rt.url_name }} ({{ rt.action }}){% if not forloop.last %}, {% endif %}{% endfor %}">
+                                {{ item.routes|length }} route{{ item.routes|length|pluralize }}
+                            </span>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+
+{% if roles_data %}
+<div class="card border-0 shadow-sm mt-4">
+    <div class="card-header bg-white py-3">
+        <h5 class="fw-bold mb-0">Company Role-Level Assignments ({{ selected_company.name }})</h5>
+        <small class="text-muted">Effective employee access is the intersection of the company permissions above and role permissions below.</small>
+    </div>
+    <div class="table-responsive">
+        <table class="table align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Designation / Role</th>
+                    <th>Assigned Module Keys</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for rr in roles_data %}
+                <tr>
+                    <td class="fw-semibold">{{ rr.role.designation_name }}</td>
+                    <td>
+                        {% for mk in rr.menu_keys %}
+                            <span class="badge bg-light text-dark border me-1 mb-1">{{ mk }}</span>
+                        {% empty %}
+                            <span class="text-muted small">No role permissions assigned yet</span>
+                        {% endfor %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% else %}
+<div class="alert alert-info">Create a company first to configure Access Control.</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const matrix = document.getElementById('accessControlMatrix');
+    if (!matrix) return;
+
+    const csrfToken = '{{ csrf_token }}';
+    const companyId = matrix.dataset.companyId;
+
+    function syncRowState(row) {
+        const toggle = row.querySelector('.module-enable-toggle');
+        const label = row.querySelector('.module-status-label');
+        const boxes = row.querySelectorAll('.action-checkbox');
+        const enabled = toggle.checked;
+        label.textContent = enabled ? 'Enabled' : 'Disabled';
+        boxes.forEach(cb => {
+            cb.disabled = !enabled;
+        });
+    }
+
+    function syncGroupToggles() {
+        document.querySelectorAll('.module-group-card').forEach(card => {
+            const modToggles = card.querySelectorAll('.module-enable-toggle');
+            const grpToggle = card.querySelector('.group-toggle');
+            if (grpToggle && modToggles.length) {
+                grpToggle.checked = Array.from(modToggles).every(t => t.checked);
+            }
+        });
+        const enabledCounter = document.getElementById('enabledCounter');
+        if (enabledCounter) {
+            enabledCounter.textContent = document.querySelectorAll('.module-enable-toggle:checked').length;
+        }
+    }
+
+    document.querySelectorAll('.module-row').forEach(row => {
+        const toggle = row.querySelector('.module-enable-toggle');
+        toggle.addEventListener('change', function() {
+            if (toggle.checked) {
+                const boxes = row.querySelectorAll('.action-checkbox');
+                if (Array.from(boxes).every(cb => !cb.checked)) {
+                    boxes.forEach(cb => { cb.checked = true; });
+                }
+            }
+            syncRowState(row);
+            syncGroupToggles();
+        });
+    });
+
+    document.querySelectorAll('.group-toggle').forEach(grpToggle => {
+        grpToggle.addEventListener('change', function() {
+            const card = grpToggle.closest('.module-group-card');
+            card.querySelectorAll('.module-row').forEach(row => {
+                const t = row.querySelector('.module-enable-toggle');
+                t.checked = grpToggle.checked;
+                if (grpToggle.checked) {
+                    const boxes = row.querySelectorAll('.action-checkbox');
+                    if (Array.from(boxes).every(cb => !cb.checked)) {
+                        boxes.forEach(cb => { cb.checked = true; });
+                    }
+                }
+                syncRowState(row);
+            });
+            syncGroupToggles();
+        });
+    });
+
+    const enableAllBtn = document.getElementById('enableAllModulesBtn');
+    if (enableAllBtn) {
+        enableAllBtn.addEventListener('click', function() {
+            document.querySelectorAll('.module-row').forEach(row => {
+                if (row.dataset.isCore === '1') {
+                    row.querySelector('.module-enable-toggle').checked = true;
+                    row.querySelectorAll('.action-checkbox').forEach(cb => { cb.checked = true; });
+                    syncRowState(row);
+                }
+            });
+            syncGroupToggles();
+        });
+    }
+
+    const disableAllBtn = document.getElementById('disableAllModulesBtn');
+    if (disableAllBtn) {
+        disableAllBtn.addEventListener('click', function() {
+            document.querySelectorAll('.module-row').forEach(row => {
+                row.querySelector('.module-enable-toggle').checked = false;
+                syncRowState(row);
+            });
+            syncGroupToggles();
+        });
+    }
+
+    document.getElementById('saveAccessControlBtn').addEventListener('click', async function() {
+        const modulesPayload = {};
+        document.querySelectorAll('.module-row').forEach(row => {
+            const key = row.dataset.moduleKey;
+            const isEnabled = row.querySelector('.module-enable-toggle').checked;
+            const actions = Array.from(row.querySelectorAll('.action-checkbox:checked')).map(cb => cb.value);
+            modulesPayload[key] = {
+                is_enabled: isEnabled,
+                allowed_actions: isEnabled ? actions : []
+            };
+        });
+
+        try {
+            const resp = await fetch("{% url 'superadmin_access_control_save' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken,
+                    'X-Requested-With': 'XMLHttpRequest'
+                },
+                body: JSON.stringify({ company_id: companyId, modules: modulesPayload })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.success) {
+                Swal.fire({ icon: 'success', title: data.message, toast: true, position: 'top-end', timer: 3000, showConfirmButton: false });
+            } else {
+                Swal.fire({ icon: 'error', title: data.message || 'Failed to save permissions.' });
+            }
+        } catch (err) {
+            Swal.fire({ icon: 'error', title: 'Network error while saving permissions.' });
+        }
+    });
+
+    document.getElementById('restoreDefaultsBtn').addEventListener('click', async function() {
+        const confirmRes = await Swal.fire({
+            icon: 'warning',
+            title: 'Restore Default Permissions?',
+            text: 'Core modules will be re-enabled with standard actions; newly discovered modules remain disabled.',
+            showCancelButton: true,
+            confirmButtonText: 'Restore Defaults'
+        });
+        if (!confirmRes.isConfirmed) return;
+
+        try {
+            const resp = await fetch("{% url 'superadmin_access_control_restore_defaults' %}", {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrfToken,
+                    'X-Requested-With': 'XMLHttpRequest'
+                },
+                body: JSON.stringify({ company_id: companyId })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.success) {
+                Swal.fire({ icon: 'success', title: data.message, timer: 1800, showConfirmButton: false })
+                    .then(() => window.location.reload());
+            } else {
+                Swal.fire({ icon: 'error', title: data.message || 'Failed to restore defaults.' });
+            }
+        } catch (err) {
+            Swal.fire({ icon: 'error', title: 'Network error while restoring defaults.' });
+        }
+    });
+});
+</script>
+{% endblock %}

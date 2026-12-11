@@ -1,6 +1,7 @@
 import json
 from datetime import date
 from django.test import TestCase, Client
+from apps.authentication.models import AdminUser
 from apps.dynamic_forms.flag_service import (
     evaluate_form_submission,
     format_submission_answers,
@@ -19,6 +20,10 @@ from apps.operations.models import (
 
 class DynamicFormFlagManagementTests(TestCase):
     def setUp(self):
+        AdminUser.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Admin', 'email': 'admin@solarpro.local', 'password': 'pwd', 'company_id': 1, 'is_admin': 1, 'is_super_admin': False, 'status': 'active'},
+        )
         self.client = Client()
         session = self.client.session
         session['user_id'] = 1
@@ -515,6 +520,10 @@ class DynamicFormFlagManagementTests(TestCase):
 
 class ActivityFormDisplayAndSubmissionsListingTests(TestCase):
     def setUp(self):
+        AdminUser.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Admin', 'email': 'admin@solarpro.local', 'password': 'pwd', 'company_id': 1, 'is_admin': 1, 'is_super_admin': False, 'status': 'active'},
+        )
         self.client = Client()
         session = self.client.session
         session['user_id'] = 1

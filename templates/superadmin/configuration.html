@@ -7,6 +7,12 @@
     <p class="text-muted mb-0">Summary of module access and dynamic form settings per company</p>
 </div>
 
+{% if discovered_count %}
+<div class="alert alert-warning border-0 shadow-sm mb-3">
+    <strong>{{ discovered_count }} newly discovered module(s) / unmapped route group(s)</strong> detected in the application ({{ unmapped_routes|length }} endpoint(s)). They remain <strong>disabled by default</strong> until Super Admin explicitly authorizes them under Access Control.
+</div>
+{% endif %}
+
 <div class="card border-0 shadow-sm">
     <div class="table-responsive">
         <table class="table table-hover align-middle mb-0">

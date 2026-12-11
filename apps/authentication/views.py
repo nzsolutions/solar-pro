@@ -32,8 +32,8 @@ def login_view(request):
         messages.error(request, 'Username and password are required.')
         return render(request, 'admin/login.html')
 
-    # 1) Check admin_user table (matched by real email)
-    admin = AdminUser.objects.filter(email=identifier).first()
+    # 1) Check admin_user table (matched by real email, case-insensitive)
+    admin = AdminUser.objects.filter(email__iexact=identifier).first()
     if admin and hasher.verify(password, admin.password):
         if admin.is_super_admin:
             messages.error(request, 'Super Admins must sign in through the Super Admin portal.')
@@ -110,11 +110,11 @@ def account_settings_view(request):
         new_password = request.POST.get('password', '')
         confirm_password = request.POST.get('password_confirmation', '')
 
-        if email and email != admin.email:
-            if AdminUser.objects.filter(email=email).exclude(id=admin.id).exists():
+        if email and email.lower() != (admin.email or '').lower():
+            if AdminUser.objects.filter(email__iexact=email).exclude(id=admin.id).exists():
                 messages.error(request, 'Email is already in use.')
                 return render(request, 'admin/accountsettings.html', {'admin': admin})
-            admin.email = email
+            admin.email = email.lower()
 
         if new_password:
             if new_password != confirm_password:

@@ -4,6 +4,7 @@ from django.shortcuts import render
 from django.http import HttpResponse, StreamingHttpResponse
 from django.utils import timezone
 from apps.authentication.decorators import admin_required
+from apps.authentication.tenant import get_session_company_id
 from apps.operations.models import Project
 from apps.employees.models import Employee, EmployeeAttendance
 from apps.masters.models import SiteMaster
@@ -44,7 +45,8 @@ class Echo:
 # 1. PROJECT REPORT
 # ==========================================
 def get_filtered_projects(request, from_date, to_date):
-    qs = Project.objects.all()
+    company_id = get_session_company_id(request)
+    qs = Project.objects.filter(company_id=company_id)
 
     dt_from, dt_to = _parse_date_bounds(from_date, to_date)
     if dt_from:
@@ -63,7 +65,7 @@ def get_filtered_projects(request, from_date, to_date):
         if digits:
             qs = qs.filter(id=int(digits))
 
-    emp_map = {e.id: e.name for e in Employee.objects.all()}
+    emp_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
 
     projects = []
     for p in qs.order_by('-created_at'):
@@ -86,11 +88,12 @@ def get_filtered_projects(request, from_date, to_date):
 
 @admin_required
 def project_report(request):
+    company_id = get_session_company_id(request)
     from_date = request.GET.get('from', '2026-01-01')
     to_date = request.GET.get('to', timezone.localdate().strftime('%Y-%m-%d'))
 
     projects = get_filtered_projects(request, from_date, to_date)
-    clients = list(Project.objects.values_list('client_name', flat=True).distinct().order_by('client_name'))
+    clients = list(Project.objects.filter(company_id=company_id).values_list('client_name', flat=True).distinct().order_by('client_name'))
 
     return render(request, 'admin/reports/projectreport.html', {
         'projects': projects,
@@ -171,10 +174,10 @@ def maintenance_report(request):
     if dt_to:
         subs_qs = subs_qs.filter(created_at__lte=dt_to)
 
-    forms_map = {f.id: f.form_name for f in DynamicForm.objects.all()}
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: p for p in Project.objects.all()}
-    sites_map = {s.id: s.site_name for s in SiteMaster.objects.all()}
+    forms_map = {f.id: f.form_name for f in DynamicForm.objects.filter(company_id=company_id)}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    projs_map = {p.id: p for p in Project.objects.filter(company_id=company_id)}
+    sites_map = {s.id: s.site_name for s in SiteMaster.objects.filter(company_id=company_id)}
 
     submissions = []
     for sub in subs_qs.order_by('-created_at'):
@@ -200,8 +203,8 @@ def maintenance_report(request):
             'created_at': sub.created_at,
         })
 
-    sites = SiteMaster.objects.order_by('site_name')
-    projects = Project.objects.order_by('client_name')
+    sites = SiteMaster.objects.filter(company_id=company_id).order_by('site_name')
+    projects = Project.objects.filter(company_id=company_id).order_by('client_name')
     employees = Employee.objects.filter(company_id=company_id).order_by('name')
     forms = DynamicForm.objects.filter(company_id=company_id).order_by('form_name')
 
@@ -216,11 +219,11 @@ def maintenance_report(request):
 
 @admin_required
 def maintenance_report_export_excel(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     subs_qs = FormSubmission.objects.filter(company_id=company_id)
-    forms_map = {f.id: f.form_name for f in DynamicForm.objects.all()}
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: p.client_name for p in Project.objects.all()}
+    forms_map = {f.id: f.form_name for f in DynamicForm.objects.filter(company_id=company_id)}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    projs_map = {p.id: p.client_name for p in Project.objects.filter(company_id=company_id)}
 
     rows = [['ID', 'Form Name', 'Employee', 'Project', 'Date']]
     for s in subs_qs.order_by('-created_at'):
@@ -235,11 +238,11 @@ def maintenance_report_export_excel(request):
 
 @admin_required
 def maintenance_report_export_pdf(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     subs_qs = FormSubmission.objects.filter(company_id=company_id)
-    forms_map = {f.id: f.form_name for f in DynamicForm.objects.all()}
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: p.client_name for p in Project.objects.all()}
+    forms_map = {f.id: f.form_name for f in DynamicForm.objects.filter(company_id=company_id)}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    projs_map = {p.id: p.client_name for p in Project.objects.filter(company_id=company_id)}
 
     rows_html = "".join([f"<tr><td>{s.id}</td><td>{forms_map.get(s.form_id, '—')}</td><td>{emps_map.get(s.emp_id, '—')}</td><td>{projs_map.get(s.project_id, '—')}</td><td>{s.created_at.strftime('%Y-%m-%d')}</td></tr>" for s in subs_qs.order_by('-created_at')])
     if not rows_html:
@@ -265,7 +268,9 @@ def maintenance_report_export_pdf(request):
 # 3. ATTENDANCE REPORT
 # ==========================================
 def get_attendance_logs(request, from_date, to_date):
-    qs = EmployeeAttendance.objects.all()
+    company_id = get_session_company_id(request)
+    company_emp_ids = list(Employee.objects.filter(company_id=company_id).values_list('id', flat=True))
+    qs = EmployeeAttendance.objects.filter(employee_id__in=company_emp_ids)
     dt_from, dt_to = _parse_date_bounds(from_date, to_date)
     if dt_from:
         qs = qs.filter(punch_in__gte=dt_from)
@@ -276,12 +281,13 @@ def get_attendance_logs(request, from_date, to_date):
     proj_filter = request.GET.get('project')
     search = request.GET.get('search', '').strip().lower()
 
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    projs_map = {p.id: p.client_name for p in Project.objects.all()}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    company_projects = list(Project.objects.filter(company_id=company_id))
+    projs_map = {p.id: p.client_name for p in company_projects}
 
     # Map employee ID to project name based on assignments
     emp_proj_map = {}
-    for p in Project.objects.all():
+    for p in company_projects:
         if p.site_manager:
             emp_proj_map[p.site_manager] = p.client_name
         if p.field_staff and isinstance(p.field_staff, list):
@@ -327,13 +333,14 @@ def get_attendance_logs(request, from_date, to_date):
 
 @admin_required
 def attendance_report(request):
+    company_id = get_session_company_id(request)
     today = timezone.localdate()
     from_date = request.GET.get('from', today.replace(day=1).strftime('%Y-%m-%d'))
     to_date = request.GET.get('to', today.strftime('%Y-%m-%d'))
 
     attendance_logs = get_attendance_logs(request, from_date, to_date)
-    employees = Employee.objects.order_by('name').values_list('name', flat=True)
-    projects = Project.objects.order_by('client_name').values_list('client_name', flat=True)
+    employees = Employee.objects.filter(company_id=company_id).order_by('name').values_list('name', flat=True)
+    projects = Project.objects.filter(company_id=company_id).order_by('client_name').values_list('client_name', flat=True)
 
     return render(request, 'admin/reports/attendancereport.html', {
         'attendanceLogs': attendance_logs,
@@ -395,15 +402,17 @@ def attendance_report_export_pdf(request):
 # ==========================================
 @admin_required
 def stock_report(request):
+    company_id = get_session_company_id(request)
     from_date = request.GET.get('from', '2026-01-01')
     to_date = request.GET.get('to', timezone.localdate().strftime('%Y-%m-%d'))
     search = request.GET.get('search', '').strip().lower()
 
-    items = OpeningStock.objects.order_by('item_name')
-    cats_map = {c.id: c.category_name for c in StockCategory.objects.all()}
+    items = OpeningStock.objects.filter(company_id=company_id).order_by('item_name')
+    cats_map = {c.id: c.category_name for c in StockCategory.objects.filter(company_id=company_id)}
 
     # Calculate consumed stock within date range from AssignedStock
-    assigned_qs = AssignedStock.objects.all()
+    own_project_ids = list(Project.objects.filter(company_id=company_id).values_list('id', flat=True))
+    assigned_qs = AssignedStock.objects.filter(project_id__in=own_project_ids)
     dt_from, dt_to = _parse_date_bounds(from_date, to_date)
     if dt_from:
         assigned_qs = assigned_qs.filter(created_at__gte=dt_from)
@@ -445,12 +454,14 @@ def stock_report(request):
 
 @admin_required
 def stock_report_export_excel(request):
+    company_id = get_session_company_id(request)
     from_date = request.GET.get('from', '2026-01-01')
     to_date = request.GET.get('to', timezone.localdate().strftime('%Y-%m-%d'))
 
-    items = OpeningStock.objects.order_by('item_name')
-    cats_map = {c.id: c.category_name for c in StockCategory.objects.all()}
-    assigned_qs = AssignedStock.objects.all()
+    items = OpeningStock.objects.filter(company_id=company_id).order_by('item_name')
+    cats_map = {c.id: c.category_name for c in StockCategory.objects.filter(company_id=company_id)}
+    own_project_ids = list(Project.objects.filter(company_id=company_id).values_list('id', flat=True))
+    assigned_qs = AssignedStock.objects.filter(project_id__in=own_project_ids)
     dt_from, dt_to = _parse_date_bounds(from_date, to_date)
     if dt_from:
         assigned_qs = assigned_qs.filter(created_at__gte=dt_from)
@@ -477,12 +488,14 @@ def stock_report_export_excel(request):
 
 @admin_required
 def stock_report_export_pdf(request):
+    company_id = get_session_company_id(request)
     from_date = request.GET.get('from', '2026-01-01')
     to_date = request.GET.get('to', timezone.localdate().strftime('%Y-%m-%d'))
 
-    items = OpeningStock.objects.order_by('item_name')
-    cats_map = {c.id: c.category_name for c in StockCategory.objects.all()}
-    assigned_qs = AssignedStock.objects.all()
+    items = OpeningStock.objects.filter(company_id=company_id).order_by('item_name')
+    cats_map = {c.id: c.category_name for c in StockCategory.objects.filter(company_id=company_id)}
+    own_project_ids = list(Project.objects.filter(company_id=company_id).values_list('id', flat=True))
+    assigned_qs = AssignedStock.objects.filter(project_id__in=own_project_ids)
     dt_from, dt_to = _parse_date_bounds(from_date, to_date)
     if dt_from:
         assigned_qs = assigned_qs.filter(created_at__gte=dt_from)

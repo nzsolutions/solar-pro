@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, Client, override_settings
 from django.utils import timezone
+from apps.authentication.models import AdminUser
 from apps.dynamic_forms.models import DynamicForm, FormSubmission
 from apps.employees.models import Employee
 from apps.masters.models import (
@@ -26,6 +27,10 @@ from apps.operations.models import (
 
 class ProjectWizardActivityAssignmentTests(TestCase):
     def setUp(self):
+        AdminUser.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Admin', 'email': 'admin@solarpro.local', 'password': 'pwd', 'company_id': 1, 'is_admin': 1, 'is_super_admin': False, 'status': 'active'},
+        )
         self.client = Client()
         session = self.client.session
         session['user_id'] = 1
@@ -446,6 +451,10 @@ class ProjectWizardActivityAssignmentTests(TestCase):
 
 class ProjectActivitiesFilterAndPaginationTests(TestCase):
     def setUp(self):
+        AdminUser.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Admin', 'email': 'admin@solarpro.local', 'password': 'pwd', 'company_id': 1, 'is_admin': 1, 'is_super_admin': False, 'status': 'active'},
+        )
         self.client = Client()
         session = self.client.session
         session['user_id'] = 1

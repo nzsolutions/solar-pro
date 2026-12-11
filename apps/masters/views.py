@@ -8,6 +8,8 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.http import JsonResponse
 from django.contrib import messages
 from apps.authentication.decorators import admin_required
+from apps.authentication.tenant import get_session_company_id, get_allowed_field_types_for_company
+from apps.superadmin.module_registry import get_module_tree
 from apps.masters.models import (
     DepartmentMaster, DesignationMaster, DocumentTypeMaster,
     SiteMaster, AttendanceMaster, SMTPConfiguration, AccessControl, ActivityMaster,
@@ -27,8 +29,9 @@ from apps.operations.models import Project
 # ==========================================
 @admin_required
 def departments_index(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
-    qs = DepartmentMaster.objects.all()
+    qs = DepartmentMaster.objects.filter(company_id=company_id)
     if search:
         qs = qs.filter(department_name__icontains=search)
     departments = qs.order_by('-id')
@@ -37,19 +40,20 @@ def departments_index(request):
 
 @admin_required
 def department_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         name = request.POST.get('department_name', '').strip()
         if not name:
             messages.error(request, 'Department name is required.')
             return redirect('admin_departments_index')
 
-        if DepartmentMaster.objects.filter(department_name__iexact=name).exists():
+        if DepartmentMaster.objects.filter(company_id=company_id, department_name__iexact=name).exists():
             messages.error(request, 'This department name already exists.')
             return redirect('admin_departments_index')
 
         DepartmentMaster.objects.create(
             department_name=name,
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             added_by='Admin'
         )
         messages.success(request, 'Department added successfully.')
@@ -58,14 +62,15 @@ def department_store(request):
 
 @admin_required
 def department_update(request, id):
-    department = get_object_or_404(DepartmentMaster, id=id)
+    company_id = get_session_company_id(request)
+    department = get_object_or_404(DepartmentMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         name = request.POST.get('department_name', '').strip()
         if not name:
             messages.error(request, 'Department name is required.')
             return redirect('admin_departments_index')
 
-        if DepartmentMaster.objects.filter(department_name__iexact=name).exclude(id=id).exists():
+        if DepartmentMaster.objects.filter(company_id=company_id, department_name__iexact=name).exclude(id=id).exists():
             messages.error(request, 'This department name already exists.')
             return redirect('admin_departments_index')
 
@@ -77,7 +82,8 @@ def department_update(request, id):
 
 @admin_required
 def department_destroy(request, id):
-    department = get_object_or_404(DepartmentMaster, id=id)
+    company_id = get_session_company_id(request)
+    department = get_object_or_404(DepartmentMaster, id=id, company_id=company_id)
     department.delete()
     messages.success(request, 'Department deleted successfully.')
     return redirect('admin_departments_index')
@@ -88,12 +94,14 @@ def department_destroy(request, id):
 # ==========================================
 @admin_required
 def designations_index(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
-    qs = DesignationMaster.objects.all()
+    qs = DesignationMaster.objects.filter(company_id=company_id)
     if search:
         qs = qs.filter(designation_name__icontains=search)
 
-    departments_map = {d.id: d.department_name for d in DepartmentMaster.objects.all()}
+    departments_qs = DepartmentMaster.objects.filter(company_id=company_id)
+    departments_map = {d.id: d.department_name for d in departments_qs}
     designations = []
     for d in qs.order_by('-id'):
         designations.append({
@@ -105,7 +113,7 @@ def designations_index(request):
             'created_at': d.created_at,
         })
 
-    departments = DepartmentMaster.objects.order_by('department_name')
+    departments = departments_qs.order_by('department_name')
     return render(request, 'admin/master/designation.html', {
         'designations': designations,
         'departments': departments,
@@ -114,22 +122,23 @@ def designations_index(request):
 
 @admin_required
 def designation_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         department_id = request.POST.get('department_id')
         name = request.POST.get('designation_name', '').strip()
 
-        if not department_id or not name:
-            messages.error(request, 'Department and designation name are required.')
+        if not department_id or not name or not str(department_id).isdigit() or not DepartmentMaster.objects.filter(id=int(department_id), company_id=company_id).exists():
+            messages.error(request, 'Valid company department and designation name are required.')
             return redirect('admin_designations_index')
 
-        if DesignationMaster.objects.filter(department_id=department_id, designation_name__iexact=name).exists():
+        if DesignationMaster.objects.filter(company_id=company_id, department_id=int(department_id), designation_name__iexact=name).exists():
             messages.error(request, 'This designation already exists under the selected department.')
             return redirect('admin_designations_index')
 
         DesignationMaster.objects.create(
             department_id=int(department_id),
             designation_name=name,
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             added_by='Admin'
         )
         messages.success(request, 'Designation added successfully.')
@@ -138,16 +147,17 @@ def designation_store(request):
 
 @admin_required
 def designation_update(request, id):
-    designation = get_object_or_404(DesignationMaster, id=id)
+    company_id = get_session_company_id(request)
+    designation = get_object_or_404(DesignationMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         department_id = request.POST.get('department_id')
         name = request.POST.get('designation_name', '').strip()
 
-        if not department_id or not name:
-            messages.error(request, 'Department and designation name are required.')
+        if not department_id or not name or not str(department_id).isdigit() or not DepartmentMaster.objects.filter(id=int(department_id), company_id=company_id).exists():
+            messages.error(request, 'Valid company department and designation name are required.')
             return redirect('admin_designations_index')
 
-        if DesignationMaster.objects.filter(department_id=department_id, designation_name__iexact=name).exclude(id=id).exists():
+        if DesignationMaster.objects.filter(company_id=company_id, department_id=int(department_id), designation_name__iexact=name).exclude(id=id).exists():
             messages.error(request, 'This designation already exists under the selected department.')
             return redirect('admin_designations_index')
 
@@ -160,7 +170,8 @@ def designation_update(request, id):
 
 @admin_required
 def designation_destroy(request, id):
-    designation = get_object_or_404(DesignationMaster, id=id)
+    company_id = get_session_company_id(request)
+    designation = get_object_or_404(DesignationMaster, id=id, company_id=company_id)
     designation.delete()
     messages.success(request, 'Designation deleted successfully.')
     return redirect('admin_designations_index')
@@ -171,13 +182,14 @@ def designation_destroy(request, id):
 # ==========================================
 @admin_required
 def document_types_index(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     doc_types = DocumentTypeMaster.objects.filter(company_id=company_id).order_by('-id')
     return render(request, 'admin/master/documenttypemaster.html', {'doc_types': doc_types})
 
 
 @admin_required
 def document_type_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         name = request.POST.get('type_name', '').strip()
         status = request.POST.get('status', 'active')
@@ -188,7 +200,7 @@ def document_type_store(request):
         DocumentTypeMaster.objects.create(
             type_name=name,
             status=status,
-            company_id=request.session.get('company_id', 1)
+            company_id=company_id
         )
         messages.success(request, 'Document type added successfully.')
     return redirect('admin_document_types_index')
@@ -196,7 +208,8 @@ def document_type_store(request):
 
 @admin_required
 def document_type_update(request, id):
-    doc_type = get_object_or_404(DocumentTypeMaster, id=id)
+    company_id = get_session_company_id(request)
+    doc_type = get_object_or_404(DocumentTypeMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         name = request.POST.get('type_name', '').strip()
         status = request.POST.get('status', 'active')
@@ -210,7 +223,8 @@ def document_type_update(request, id):
 
 @admin_required
 def document_type_destroy(request, id):
-    doc_type = get_object_or_404(DocumentTypeMaster, id=id)
+    company_id = get_session_company_id(request)
+    doc_type = get_object_or_404(DocumentTypeMaster, id=id, company_id=company_id)
     doc_type.delete()
     messages.success(request, 'Document type deleted successfully.')
     return redirect('admin_document_types_index')
@@ -221,16 +235,17 @@ def document_type_destroy(request, id):
 # ==========================================
 @admin_required
 def sites_index(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     sites = SiteMaster.objects.filter(company_id=company_id).order_by('-id')
     return render(request, 'admin/master/sitemaster.html', {'sites': sites})
 
 
 @admin_required
 def site_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         SiteMaster.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             site_name=request.POST.get('site_name', '').strip(),
             site_address=request.POST.get('site_address', '').strip(),
             longitude=request.POST.get('longitude') or 0.0,
@@ -244,7 +259,8 @@ def site_store(request):
 
 @admin_required
 def site_update(request, id):
-    site = get_object_or_404(SiteMaster, id=id)
+    company_id = get_session_company_id(request)
+    site = get_object_or_404(SiteMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         site.site_name = request.POST.get('site_name', '').strip()
         site.site_address = request.POST.get('site_address', '').strip()
@@ -259,7 +275,8 @@ def site_update(request, id):
 
 @admin_required
 def site_destroy(request, id):
-    site = get_object_or_404(SiteMaster, id=id)
+    company_id = get_session_company_id(request)
+    site = get_object_or_404(SiteMaster, id=id, company_id=company_id)
     site.delete()
     messages.success(request, 'Site deleted successfully.')
     return redirect('admin_sites_index')
@@ -270,15 +287,17 @@ def site_destroy(request, id):
 # ==========================================
 @admin_required
 def attendance_master_create(request):
-    attendance_masters = AttendanceMaster.objects.order_by('-id')
+    company_id = get_session_company_id(request)
+    attendance_masters = AttendanceMaster.objects.filter(company_id=company_id).order_by('-id')
     return render(request, 'admin/master/attendancemaster.html', {'attendance_masters': attendance_masters})
 
 
 @admin_required
 def attendance_master_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         AttendanceMaster.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             working_hours=request.POST.get('working_hours', '9'),
             latitude=request.POST.get('latitude', 0.0),
             longitude=request.POST.get('longitude', 0.0),
@@ -292,16 +311,17 @@ def attendance_master_store(request):
 # ==========================================
 @admin_required
 def smtp_index(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     configs = SMTPConfiguration.objects.filter(company_id=company_id).order_by('-id')
     return render(request, 'admin/master/smtpconfiguration.html', {'configs': configs})
 
 
 @admin_required
 def smtp_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         SMTPConfiguration.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             config_name=request.POST.get('config_name', 'Primary SMTP'),
             smtp_host=request.POST.get('smtp_host', '').strip(),
             smtp_port=int(request.POST.get('smtp_port') or 587),
@@ -317,13 +337,15 @@ def smtp_store(request):
 
 @admin_required
 def smtp_edit(request, id):
-    config = get_object_or_404(SMTPConfiguration, id=id)
+    company_id = get_session_company_id(request)
+    config = get_object_or_404(SMTPConfiguration, id=id, company_id=company_id)
     return render(request, 'admin/master/editsmtpconfig.html', {'config': config})
 
 
 @admin_required
 def smtp_update(request, id):
-    config = get_object_or_404(SMTPConfiguration, id=id)
+    company_id = get_session_company_id(request)
+    config = get_object_or_404(SMTPConfiguration, id=id, company_id=company_id)
     if request.method == 'POST':
         config.config_name = request.POST.get('config_name', config.config_name)
         config.smtp_host = request.POST.get('smtp_host', config.smtp_host)
@@ -341,7 +363,8 @@ def smtp_update(request, id):
 
 @admin_required
 def smtp_destroy(request, id):
-    config = get_object_or_404(SMTPConfiguration, id=id)
+    company_id = get_session_company_id(request)
+    config = get_object_or_404(SMTPConfiguration, id=id, company_id=company_id)
     config.delete()
     messages.success(request, 'SMTP Configuration deleted successfully.')
     return redirect('admin_smtp_index')
@@ -349,11 +372,15 @@ def smtp_destroy(request, id):
 
 @admin_required
 def smtp_test_mail(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         test_email = request.POST.get('test_email')
         smtp_id = request.POST.get('smtp_id')
 
-        config = SMTPConfiguration.objects.filter(id=smtp_id).first() if smtp_id else SMTPConfiguration.objects.first()
+        config = (
+            SMTPConfiguration.objects.filter(id=smtp_id, company_id=company_id).first()
+            if smtp_id else SMTPConfiguration.objects.filter(company_id=company_id).first()
+        )
         if not config:
             return JsonResponse({'success': False, 'message': 'No SMTP config found.'})
 
@@ -380,69 +407,38 @@ def smtp_test_mail(request):
 # ==========================================
 # 7. ACCESS CONTROL (RBAC)
 # ==========================================
-MODULE_TREE = {
-    'Overview': {
-        'common-dashboard': 'Dashboard',
-    },
-    'Master': {
-        'department-master': 'Department Master',
-        'designation-master': 'Designation Master',
-        'employee-master': 'Employee Master',
-        'access-control': 'Access Control',
-        'smtp-config': 'SMTP Config',
-        'expense-category-master': 'Expense Category Master',
-        'stock-category-master': 'Stock Category Master',
-        'site-master': 'Site Master',
-        'document-type-master': 'Document Type Master',
-        'attendance-master': 'Attendance Master',
-        'activity-master': 'Activity Master',
-        'leave-management': 'Leave Management',
-        'activity-scheduling': 'Activity Scheduling',
-    },
-    'Reports': {
-        'project-reports': 'Project Reports',
-        'maintenance-reports': 'Maintenance Reports',
-        'attendance-report': 'Attendance Report',
-        'stock-report': 'Stock Report',
-        'expense-report': 'Expense Report',
-    },
-    'Operations': {
-        'all-projects': 'All Projects',
-        'project-activities': 'Project Activities',
-        'add-project': 'Add Project',
-        'maintenance-charts': 'Maintenance Charts',
-    },
-    'Expenses': {
-        'employee-expenses': 'Employee Expenses',
-    },
-    'Forms': {
-        'add-form': 'Add Form',
-        'all-forms': 'All Forms',
-        'form-submissions': 'Form Submissions',
-        'dashboard-config': 'Dashboard Config',
-        'dynamic-dashboard': 'Dynamic Dashboard',
-    },
-    'Stock': {
-        'stock-dashboard': 'Stock Dashboard',
-        'opening-stock': 'Opening Stock',
-        'assign-stock': 'Assign Stock',
-    },
-}
+MODULE_TREE = get_module_tree(include_discovered=False)
 
 
 @admin_required
 def access_control_index(request):
-    roles = DesignationMaster.objects.values('id', 'designation_name').order_by('designation_name')
+    from apps.authentication.tenant import get_session_company_id, get_company_enabled_modules
+    company_id = get_session_company_id(request)
+    roles = DesignationMaster.objects.filter(company_id=company_id).values('id', 'designation_name').order_by('designation_name')
+    # Only show modules enabled for this company by Super Admin
+    full_tree = get_module_tree(include_discovered=True)
+    all_keys = [k for items in full_tree.values() for k in items.keys()]
+    enabled_set = set(get_company_enabled_modules(company_id, all_keys))
+    company_tree = {}
+    for grp, items in full_tree.items():
+        allowed_items = {k: v for k, v in items.items() if k in enabled_set}
+        if allowed_items:
+            company_tree[grp] = allowed_items
     return render(request, 'admin/master/accesscontrol.html', {
         'roles': [{'id': r['id'], 'name': r['designation_name']} for r in roles],
-        'modules': MODULE_TREE,
+        'modules': company_tree,
     })
 
 
 @admin_required
 def access_control_permissions(request, role_id):
+    from apps.authentication.tenant import get_session_company_id
+    company_id = get_session_company_id(request)
     try:
-        keys = list(AccessControl.objects.filter(role_id=role_id).values_list('menu_key', flat=True))
+        role = DesignationMaster.objects.filter(id=role_id, company_id=company_id).first()
+        if not role:
+            return JsonResponse({'success': False, 'message': 'Designation not found.'}, status=404)
+        keys = list(AccessControl.objects.filter(company_id=company_id, role_id=role_id).values_list('menu_key', flat=True))
         return JsonResponse({'success': True, 'permissions': keys})
     except Exception as e:
         return JsonResponse({'success': False, 'message': str(e)}, status=500)
@@ -450,6 +446,8 @@ def access_control_permissions(request, role_id):
 
 @admin_required
 def access_control_save(request):
+    from apps.authentication.tenant import get_session_company_id, get_company_enabled_modules
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         try:
             data = json.loads(request.body) if request.body else request.POST
@@ -459,8 +457,18 @@ def access_control_save(request):
             if not role_id:
                 return JsonResponse({'success': False, 'message': 'Role ID is required'}, status=400)
 
-            AccessControl.objects.filter(role_id=role_id).delete()
-            objs = [AccessControl(role_id=role_id, menu_key=key) for key in set(permissions)]
+            role = DesignationMaster.objects.filter(id=role_id, company_id=company_id).first()
+            if not role:
+                return JsonResponse({'success': False, 'message': 'Designation not found.'}, status=404)
+
+            # Enforce Super Admin ceiling: employees cannot be granted modules disabled for the company
+            full_tree = get_module_tree(include_discovered=True)
+            all_keys = [k for items in full_tree.values() for k in items.keys()]
+            enabled_set = set(get_company_enabled_modules(company_id, all_keys))
+            permitted_keys = {key for key in permissions if key in enabled_set}
+
+            AccessControl.objects.filter(company_id=company_id, role_id=role_id).delete()
+            objs = [AccessControl(company_id=company_id, role_id=role_id, menu_key=key) for key in permitted_keys]
             AccessControl.objects.bulk_create(objs)
 
             return JsonResponse({'success': True, 'message': 'Permissions updated successfully.'})
@@ -475,11 +483,12 @@ def access_control_save(request):
 # ==========================================
 @admin_required
 def activities_index(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
     status_filter = request.GET.get('status', '').strip()
     category_filter = request.GET.get('category', '').strip()
 
-    qs = ActivityMaster.objects.select_related('form').all()
+    qs = ActivityMaster.objects.select_related('form').filter(company_id=company_id)
     if search:
         qs = qs.filter(
             Q(activity_title__icontains=search) |
@@ -492,7 +501,7 @@ def activities_index(request):
         qs = qs.filter(activity_category=category_filter)
 
     activities = qs.order_by('-id')
-    forms = DynamicForm.objects.filter(is_active=1).order_by('form_name')
+    forms = DynamicForm.objects.filter(company_id=company_id, is_active=1).order_by('form_name')
 
     return render(request, 'admin/master/activitymaster.html', {
         'activities': activities,
@@ -507,6 +516,7 @@ def activities_index(request):
 
 @admin_required
 def activity_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         title = request.POST.get('activity_title', '').strip()
         category = request.POST.get('activity_category', '').strip() or 'Maintenance'
@@ -521,13 +531,13 @@ def activity_store(request):
             messages.error(request, 'Activity Title is required.')
             return redirect('admin_activities_index')
 
-        if ActivityMaster.objects.filter(activity_title__iexact=title).exists():
+        if ActivityMaster.objects.filter(company_id=company_id, activity_title__iexact=title).exists():
             messages.error(request, f'An activity with the title "{title}" already exists.')
             return redirect('admin_activities_index')
 
         form_obj = None
         if form_id and form_id.isdigit():
-            form_obj = DynamicForm.objects.filter(id=int(form_id)).first()
+            form_obj = DynamicForm.objects.filter(id=int(form_id), company_id=company_id).first()
 
         added_by = request.session.get('name') or ('Admin' if request.session.get('is_admin') == 1 else 'Staff')
 
@@ -540,7 +550,7 @@ def activity_store(request):
             form=form_obj,
             photo_required=photo_required,
             status=status,
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             added_by=added_by
         )
         messages.success(request, f'Activity "{title}" created successfully.')
@@ -549,7 +559,8 @@ def activity_store(request):
 
 @admin_required
 def activity_update(request, id):
-    activity = get_object_or_404(ActivityMaster, id=id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         title = request.POST.get('activity_title', '').strip()
         category = request.POST.get('activity_category', '').strip() or 'Maintenance'
@@ -564,13 +575,13 @@ def activity_update(request, id):
             messages.error(request, 'Activity Title is required.')
             return redirect('admin_activities_index')
 
-        if ActivityMaster.objects.filter(activity_title__iexact=title).exclude(id=activity.id).exists():
+        if ActivityMaster.objects.filter(company_id=company_id, activity_title__iexact=title).exclude(id=activity.id).exists():
             messages.error(request, f'Another activity with the title "{title}" already exists.')
             return redirect('admin_activities_index')
 
         form_obj = None
         if form_id and form_id.isdigit():
-            form_obj = DynamicForm.objects.filter(id=int(form_id)).first()
+            form_obj = DynamicForm.objects.filter(id=int(form_id), company_id=company_id).first()
 
         activity.activity_title = title
         activity.activity_category = category
@@ -588,7 +599,8 @@ def activity_update(request, id):
 
 @admin_required
 def activity_toggle_status(request, id):
-    activity = get_object_or_404(ActivityMaster, id=id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=id, company_id=company_id)
     if request.method == 'POST':
         new_status = 'inactive' if activity.status == 'active' else 'active'
         activity.status = new_status
@@ -608,12 +620,13 @@ def activity_form_builder(request, activity_id):
     Allows configuring checklist fields, validation rules, expected values,
     business exception rules, and photo evidence requirements.
     """
-    activity = get_object_or_404(ActivityMaster, id=activity_id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=activity_id, company_id=company_id)
     form_config = ActivityFormService.get_or_create_form_config(activity)
     form_dict = ActivityFormService.form_to_dict(form_config)
     prebuilt_templates = ActivityFormService.get_prebuilt_templates()
 
-    field_type_choices = [
+    all_field_type_choices = [
         {'type': 'short_text', 'label': 'Short Text', 'icon': 'bi-input-cursor-text', 'desc': 'Single line text input'},
         {'type': 'long_text', 'label': 'Long Text', 'icon': 'bi-textarea-t', 'desc': 'Multi-line notes and remarks'},
         {'type': 'number', 'label': 'Number', 'icon': 'bi-123', 'desc': 'Numeric reading with min/max, unit & tolerance'},
@@ -624,8 +637,10 @@ def activity_form_builder(request, activity_id):
         {'type': 'time', 'label': 'Time', 'icon': 'bi-clock', 'desc': 'Time picker'},
         {'type': 'photo_capture', 'label': 'Photo Evidence', 'icon': 'bi-camera', 'desc': 'Camera-only verification photo'},
     ]
+    allowed_types = set(get_allowed_field_types_for_company(company_id))
+    field_type_choices = [c for c in all_field_type_choices if c['type'] in allowed_types]
 
-    all_activities = ActivityMaster.objects.filter(company_id=activity.company_id).exclude(id=activity.id).order_by('activity_title')
+    all_activities = ActivityMaster.objects.filter(company_id=company_id).exclude(id=activity.id).order_by('activity_title')
 
     return render(request, 'admin/master/activity_form_builder.html', {
         'activity': activity,
@@ -642,7 +657,8 @@ def activity_form_builder_standalone(request):
     """
     Redirects to the first available activity or shows an activity selection screen.
     """
-    first_activity = ActivityMaster.objects.order_by('id').first()
+    company_id = get_session_company_id(request)
+    first_activity = ActivityMaster.objects.filter(company_id=company_id).order_by('id').first()
     if first_activity:
         return redirect('admin_activity_form_builder', activity_id=first_activity.id)
     messages.warning(request, 'Please create an Activity in Activity Master first.')
@@ -654,7 +670,8 @@ def activity_form_get_json(request, activity_id):
     """
     API endpoint returning the structured form JSON for an activity.
     """
-    activity = get_object_or_404(ActivityMaster, id=activity_id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=activity_id, company_id=company_id)
     form_config = ActivityFormService.get_or_create_form_config(activity)
     form_dict = ActivityFormService.form_to_dict(form_config)
     return JsonResponse({
@@ -671,7 +688,8 @@ def activity_form_builder_save(request, activity_id):
     Saves the form configuration for an activity.
     Accepts application/json or POST body payload.
     """
-    activity = get_object_or_404(ActivityMaster, id=activity_id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=activity_id, company_id=company_id)
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'POST method required.'}, status=405)
 
@@ -681,6 +699,18 @@ def activity_form_builder_save(request, activity_id):
         else:
             raw_payload = request.POST.get('form_payload', '{}')
             payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+
+        allowed_types = set(get_allowed_field_types_for_company(company_id))
+        disallowed = {
+            f.get('field_type')
+            for f in (payload.get('fields') or [])
+            if f.get('field_type') and f.get('field_type') not in allowed_types
+        }
+        if disallowed:
+            return JsonResponse({
+                'success': False,
+                'message': f'Field type(s) {", ".join(sorted(disallowed))} are disabled for your company.'
+            }, status=403)
 
         form_config = ActivityFormService.save_form_from_dict(activity, payload)
         messages.success(request, f'Form configuration for "{activity.activity_title}" saved successfully.')
@@ -737,7 +767,8 @@ def activity_form_submit_test(request, activity_id):
     Uploads and saves all Before & After photos, field photos, GPS coordinates,
     timestamps, and field data into Django file storage and MySQL database.
     """
-    activity = get_object_or_404(ActivityMaster, id=activity_id)
+    company_id = get_session_company_id(request)
+    activity = get_object_or_404(ActivityMaster, id=activity_id, company_id=company_id)
     if request.method != 'POST':
         return JsonResponse({'success': False, 'message': 'POST method required.'}, status=405)
 
@@ -1032,7 +1063,13 @@ def activity_schedule_store(request):
         messages.error(request, 'Start Date is required.')
         return redirect('admin_activity_schedules_index')
 
-    activity = get_object_or_404(ActivityMaster, id=activity_id)
+    activity = get_object_or_404(ActivityMaster, id=activity_id, company_id=company_id)
+    if project_id and (not str(project_id).isdigit() or not Project.objects.filter(id=int(project_id), company_id=company_id).exists()):
+        messages.error(request, 'Selected project does not belong to your company.')
+        return redirect('admin_activity_schedules_index')
+    if assigned_to_id and (not str(assigned_to_id).isdigit() or not Employee.objects.filter(id=int(assigned_to_id), company_id=company_id).exists()):
+        messages.error(request, 'Selected employee does not belong to your company.')
+        return redirect('admin_activity_schedules_index')
 
     # Process assigned staff IDs
     assigned_staff = []
@@ -1278,7 +1315,7 @@ def leave_management_index(request):
     start_date_filter = request.GET.get('start_date', '').strip()
     end_date_filter = request.GET.get('end_date', '').strip()
 
-    qs = LeaveRequest.objects.select_related('employee', 'project').all()
+    qs = LeaveRequest.objects.select_related('employee', 'project').filter(company_id=company_id)
 
     # Pre-calculate counts before dynamic filters for dashboard KPIs
     total_count = qs.count()
@@ -1287,7 +1324,7 @@ def leave_management_index(request):
     rejected_count = qs.filter(status='rejected').count()
 
     # Pre-fetch all projects for assignment mapping and dropdown
-    all_projects = list(Project.objects.all().order_by('project_name', 'client_name'))
+    all_projects = list(Project.objects.filter(company_id=company_id).order_by('project_name', 'client_name'))
     project_dict = {p.id: p for p in all_projects}
 
     # Map employee IDs to their assigned projects
@@ -1358,8 +1395,8 @@ def leave_management_index(request):
         qs = qs.filter(end_date__lte=end_date_filter)
 
     # Department filter requires joining employee designation -> department
-    desig_map = {d.id: d for d in DesignationMaster.objects.all()}
-    dept_map = {d.id: d.department_name for d in DepartmentMaster.objects.all()}
+    desig_map = {d.id: d for d in DesignationMaster.objects.filter(company_id=company_id)}
+    dept_map = {d.id: d.department_name for d in DepartmentMaster.objects.filter(company_id=company_id)}
 
     leaves_list = []
     for leave in qs:
@@ -1406,8 +1443,8 @@ def leave_management_index(request):
             'created_at': leave.created_at,
         })
 
-    all_employees = Employee.objects.filter(status='active').order_by('name')
-    all_departments = DepartmentMaster.objects.all().order_by('department_name')
+    all_employees = Employee.objects.filter(company_id=company_id, status='active').order_by('name')
+    all_departments = DepartmentMaster.objects.filter(company_id=company_id).order_by('department_name')
     leave_types = [c[0] for c in LeaveRequest.LEAVE_TYPE_CHOICES]
 
     return render(request, 'admin/master/leavemanagement.html', {
@@ -1435,10 +1472,11 @@ def leave_request_detail(request, id):
     """
     JSON detail endpoint for viewing the complete leave request in review modal.
     """
-    leave = get_object_or_404(LeaveRequest.objects.select_related('employee', 'project'), id=id)
+    company_id = get_session_company_id(request)
+    leave = get_object_or_404(LeaveRequest.objects.select_related('employee', 'project'), id=id, company_id=company_id)
     emp = leave.employee
-    desig = DesignationMaster.objects.filter(id=emp.role).first() if emp and emp.role else None
-    dept = DepartmentMaster.objects.filter(id=desig.department_id).first() if desig and desig.department_id else None
+    desig = DesignationMaster.objects.filter(id=emp.role, company_id=company_id).first() if emp and emp.role else None
+    dept = DepartmentMaster.objects.filter(id=desig.department_id, company_id=company_id).first() if desig and desig.department_id else None
 
     # Determine project name
     proj_name = 'Not Assigned'
@@ -1447,7 +1485,7 @@ def leave_request_detail(request, id):
     elif emp:
         # Check active assignment
         assigned_projs = []
-        for p in Project.objects.all():
+        for p in Project.objects.filter(company_id=company_id):
             is_sm = (p.site_manager == emp.id)
             staff_list = p.field_staff if isinstance(p.field_staff, list) else []
             is_staff = (emp.id in staff_list or str(emp.id) in [str(x) for x in staff_list])
@@ -1498,7 +1536,8 @@ def leave_request_approve(request, id):
     Admin action to approve a pending leave request.
     Records approver and timestamp, updates status to approved, and notifies employee.
     """
-    leave = get_object_or_404(LeaveRequest.objects.select_related('employee'), id=id)
+    company_id = get_session_company_id(request)
+    leave = get_object_or_404(LeaveRequest.objects.select_related('employee'), id=id, company_id=company_id)
     if request.method == 'POST':
         admin_remarks = request.POST.get('admin_remarks', '').strip()
         approver = request.session.get('name') or ('Admin' if request.session.get('is_admin') == 1 else 'Administrator')
@@ -1557,7 +1596,8 @@ def leave_request_reject(request, id):
     Admin action to reject a leave request.
     Requires mandatory rejection reason, records reviewer and timestamp, and notifies employee.
     """
-    leave = get_object_or_404(LeaveRequest.objects.select_related('employee'), id=id)
+    company_id = get_session_company_id(request)
+    leave = get_object_or_404(LeaveRequest.objects.select_related('employee'), id=id, company_id=company_id)
     if request.method == 'POST':
         rejection_reason = request.POST.get('rejection_reason', '').strip()
         admin_remarks = request.POST.get('admin_remarks', '').strip()
@@ -1633,7 +1673,8 @@ def reassignment_affected_tasks_json(request, leave_id):
     if auth_err:
         return auth_err
 
-    leave = get_object_or_404(LeaveRequest.objects.select_related('employee', 'project'), id=leave_id)
+    company_id = get_session_company_id(request)
+    leave = get_object_or_404(LeaveRequest.objects.select_related('employee', 'project'), id=leave_id, company_id=company_id)
     from apps.masters.availability_service import EmployeeAvailabilityService
     affected = EmployeeAvailabilityService.get_affected_tasks_for_leave(leave)
     return JsonResponse({

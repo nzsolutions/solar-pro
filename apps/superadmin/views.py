@@ -3,16 +3,26 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.http import JsonResponse
 from django.utils.text import slugify
+from django.db import IntegrityError, transaction
 from django.db.models import Count
 
 from apps.authentication.models import AdminUser
 from apps.authentication.hashers import LaravelBcryptPasswordHasher
 from apps.authentication.decorators import super_admin_required
-from apps.authentication.tenant import get_company_module_configs, get_allowed_field_types_for_company
+from apps.authentication.tenant import (
+    get_company_module_configs,
+    get_allowed_field_types_for_company,
+    is_dynamic_forms_enabled_for_company,
+)
 from apps.employees.models import Employee
 from apps.operations.models import Project
 from apps.masters.models import SiteMaster, DesignationMaster, AccessControl
-from apps.masters.views import MODULE_TREE
+from apps.superadmin.module_registry import (
+    ACTION_LABELS,
+    discover_module_registry,
+    get_module_supported_actions,
+    is_legacy_core_module,
+)
 from apps.dynamic_forms.models import DynamicForm, FormSubmission
 from apps.superadmin.models import (
     ALL_PERMISSION_ACTIONS,
@@ -170,62 +180,88 @@ def company_create(request):
         if status not in ('active', 'inactive'):
             status = 'active'
 
-        admin_email = request.POST.get('admin_email', '').strip()
+        admin_email = request.POST.get('admin_email', '').strip().lower()
         admin_password = request.POST.get('admin_password', '').strip()
         admin_name = request.POST.get('admin_name', '').strip()
 
+        form_data = {
+            'name': name,
+            'code': code_raw,
+            'contact_person': contact_person,
+            'email': email,
+            'phone': phone,
+            'address': address,
+            'gst_number': gst_number or '',
+            'registration_number': registration_number or '',
+            'status': status,
+            'admin_name': admin_name,
+            'admin_email': admin_email,
+        }
+
         if not name or not code:
             messages.error(request, 'Company Name and Company Code are required.')
-            return render(request, 'superadmin/companies/form.html', {'company': None})
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
+
+        if (admin_email and not admin_password) or (admin_password and not admin_email):
+            messages.error(request, 'Provide both Admin Email and Admin Password to create the initial Company Admin, or leave both blank.')
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
 
         if Company.objects.filter(name__iexact=name).exists():
             messages.error(request, f'A company with name "{name}" already exists.')
-            return render(request, 'superadmin/companies/form.html', {'company': None})
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
 
         if Company.objects.filter(code__iexact=code).exists():
             messages.error(request, f'A company with code "{code}" already exists.')
-            return render(request, 'superadmin/companies/form.html', {'company': None})
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
 
-        if admin_email and AdminUser.objects.filter(email=admin_email).exists():
-            messages.error(request, f'Admin email "{admin_email}" is already registered.')
-            return render(request, 'superadmin/companies/form.html', {'company': None})
+        if admin_email and (
+            AdminUser.objects.filter(email__iexact=admin_email).exists()
+            or Employee.objects.filter(app_username__iexact=admin_email).exists()
+        ):
+            messages.error(request, f'Login email/username "{admin_email}" is already registered.')
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
 
         logo = request.FILES.get('logo')
-        company = Company.objects.create(
-            name=name,
-            code=code,
-            logo=logo,
-            contact_person=contact_person,
-            email=email,
-            phone=phone,
-            address=address,
-            gst_number=gst_number,
-            registration_number=registration_number,
-            status=status,
-        )
+        try:
+            with transaction.atomic():
+                company = Company.objects.create(
+                    name=name,
+                    code=code,
+                    logo=logo,
+                    contact_person=contact_person,
+                    email=email,
+                    phone=phone,
+                    address=address,
+                    gst_number=gst_number,
+                    registration_number=registration_number,
+                    status=status,
+                )
 
-        # Initialize default dynamic form settings
-        CompanyDynamicFormSetting.objects.get_or_create(
-            company=company,
-            defaults={'is_enabled': True, 'allowed_field_types': list(DEFAULT_DYNAMIC_FIELD_TYPES)},
-        )
+                # Initialize default dynamic form settings
+                CompanyDynamicFormSetting.objects.get_or_create(
+                    company=company,
+                    defaults={'is_enabled': True, 'allowed_field_types': list(DEFAULT_DYNAMIC_FIELD_TYPES)},
+                )
 
-        # Optionally create initial Company Admin
-        if admin_email and admin_password:
-            AdminUser.objects.create(
-                name=admin_name or f'{name} Admin',
-                email=admin_email,
-                password=hasher.encode(admin_password),
-                company_id=company.id,
-                is_admin=1,
-                is_super_admin=False,
-                status='active',
-            )
+                # Optionally create exactly one initial Company Admin (Company itself has no login)
+                if admin_email and admin_password:
+                    AdminUser.objects.create(
+                        name=admin_name or f'{name} Admin',
+                        email=admin_email,
+                        password=hasher.encode(admin_password),
+                        company_id=company.id,
+                        is_admin=1,
+                        is_super_admin=False,
+                        status='active',
+                    )
+        except IntegrityError:
+            messages.error(request, 'Could not create company due to a duplicate company code/name or admin email.')
+            return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': form_data})
 
         messages.success(request, f'Company "{company.name}" created successfully.')
         return redirect('superadmin_company_detail', company_id=company.id)
 
-    return render(request, 'superadmin/companies/form.html', {'company': None})
+    return render(request, 'superadmin/companies/form.html', {'company': None, 'form_data': {}})
 
 
 @super_admin_required
@@ -324,7 +360,7 @@ def company_admin_create(request):
     companies = Company.objects.filter(is_deleted=False).order_by('name')
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
-        email = request.POST.get('email', '').strip()
+        email = request.POST.get('email', '').strip().lower()
         password = request.POST.get('password', '').strip()
         company_id_raw = request.POST.get('company_id', '').strip()
         status = request.POST.get('status', 'active')
@@ -340,19 +376,20 @@ def company_admin_create(request):
             messages.error(request, 'Selected company does not exist.')
             return render(request, 'superadmin/company_admins/form.html', {'admin_obj': None, 'companies': companies})
 
-        if AdminUser.objects.filter(email=email).exists():
+        if AdminUser.objects.filter(email__iexact=email).exists() or Employee.objects.filter(app_username__iexact=email).exists():
             messages.error(request, f'Email "{email}" is already in use.')
             return render(request, 'superadmin/company_admins/form.html', {'admin_obj': None, 'companies': companies})
 
-        AdminUser.objects.create(
-            name=name or f'{company.name} Admin',
-            email=email,
-            password=hasher.encode(password),
-            company_id=company.id,
-            is_admin=1,
-            is_super_admin=False,
-            status=status,
-        )
+        with transaction.atomic():
+            AdminUser.objects.create(
+                name=name or f'{company.name} Admin',
+                email=email,
+                password=hasher.encode(password),
+                company_id=company.id,
+                is_admin=1,
+                is_super_admin=False,
+                status=status,
+            )
         messages.success(request, f'Company Admin "{email}" created for {company.name}.')
         return redirect('superadmin_company_admins')
 
@@ -365,7 +402,7 @@ def company_admin_edit(request, admin_id):
     companies = Company.objects.filter(is_deleted=False).order_by('name')
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
-        email = request.POST.get('email', '').strip()
+        email = request.POST.get('email', '').strip().lower()
         password = request.POST.get('password', '').strip()
         company_id_raw = request.POST.get('company_id', '').strip()
         status = request.POST.get('status', admin_obj.status)
@@ -381,7 +418,7 @@ def company_admin_edit(request, admin_id):
             messages.error(request, 'Selected company does not exist.')
             return render(request, 'superadmin/company_admins/form.html', {'admin_obj': admin_obj, 'companies': companies})
 
-        if AdminUser.objects.filter(email=email).exclude(id=admin_obj.id).exists():
+        if AdminUser.objects.filter(email__iexact=email).exclude(id=admin_obj.id).exists() or Employee.objects.filter(app_username__iexact=email).exists():
             messages.error(request, f'Email "{email}" is already in use.')
             return render(request, 'superadmin/company_admins/form.html', {'admin_obj': admin_obj, 'companies': companies})
 
@@ -421,15 +458,52 @@ def access_control_manage(request):
     if not selected_company:
         selected_company = companies.first()
 
-    module_configs = {}
+    registry = discover_module_registry()
+    raw_configs = get_company_module_configs(selected_company.id) if selected_company else {}
+
+    module_groups = []
+    enabled_total = 0
+    for group_name, items in registry['tree'].items():
+        group_rows = []
+        for m_key, m_label in items.items():
+            meta = registry['modules'][m_key]
+            supported = meta['supported_actions']
+            default_enabled = meta['legacy_default']
+            cfg = raw_configs.get(m_key)
+            if cfg is not None:
+                is_enabled = bool(cfg['is_enabled'])
+                allowed_actions = [a for a in cfg['allowed_actions'] if a in supported]
+            else:
+                is_enabled = default_enabled
+                allowed_actions = list(supported) if default_enabled else []
+
+            if is_enabled:
+                enabled_total += 1
+
+            group_rows.append({
+                'key': m_key,
+                'label': m_label,
+                'is_enabled': is_enabled,
+                'allowed_actions': allowed_actions,
+                'supported_actions': [
+                    {
+                        'key': act,
+                        'label': ACTION_LABELS.get(act, act.title()),
+                        'checked': act in allowed_actions,
+                    }
+                    for act in supported
+                ],
+                'is_newly_discovered': meta['is_newly_discovered'],
+                'routes': meta['routes'],
+            })
+        module_groups.append({
+            'group_name': group_name,
+            'all_enabled': all(r['is_enabled'] for r in group_rows) if group_rows else False,
+            'items': group_rows,
+        })
+
     roles_data = []
     if selected_company:
-        raw_configs = get_company_module_configs(selected_company.id)
-        for category, items in MODULE_TREE.items():
-            for m_key, m_label in items.items():
-                cfg = raw_configs.get(m_key, {'is_enabled': True, 'allowed_actions': list(ALL_PERMISSION_ACTIONS)})
-                module_configs[m_key] = cfg
-
         roles = DesignationMaster.objects.filter(company_id=selected_company.id).order_by('designation_name')
         for r in roles:
             ac_keys = list(
@@ -441,13 +515,21 @@ def access_control_manage(request):
                 'menu_keys': ac_keys,
             })
 
+    discovered_items = [
+        registry['modules'][k] for k in registry['newly_discovered'] if k in registry['modules']
+    ]
+
     return render(request, 'superadmin/access_control/index.html', {
         'companies': companies,
         'selected_company': selected_company,
-        'module_tree': MODULE_TREE,
-        'module_configs': module_configs,
+        'module_groups': module_groups,
+        'total_modules': len(registry['modules']),
+        'enabled_total': enabled_total,
+        'discovered_items': discovered_items,
+        'unmapped_routes': registry['unmapped_routes'],
         'all_actions': ALL_PERMISSION_ACTIONS,
         'roles_data': roles_data,
+        'df_enabled': is_dynamic_forms_enabled_for_company(selected_company.id) if selected_company else True,
     })
 
 
@@ -465,23 +547,33 @@ def access_control_save(request):
         if not company:
             return JsonResponse({'success': False, 'message': 'Company not found'}, status=404)
 
-        all_valid_keys = {k for items in MODULE_TREE.values() for k in items.keys()}
+        registry = discover_module_registry()
+        all_valid_keys = list(registry['modules'].keys())
 
-        for menu_key in all_valid_keys:
-            m_cfg = modules_payload.get(menu_key, {})
-            is_enabled = bool(m_cfg.get('is_enabled', False))
-            actions = [a for a in m_cfg.get('allowed_actions', []) if a in ALL_PERMISSION_ACTIONS]
-            if is_enabled and not actions:
-                actions = list(ALL_PERMISSION_ACTIONS)
+        with transaction.atomic():
+            for menu_key in all_valid_keys:
+                m_cfg = modules_payload.get(menu_key)
+                if m_cfg is None:
+                    # Preserve existing or safe default if key omitted from partial payload
+                    continue
+                is_enabled = bool(m_cfg.get('is_enabled', False))
+                supported = registry['modules'][menu_key]['supported_actions']
+                raw_actions = m_cfg.get('allowed_actions')
+                if isinstance(raw_actions, list):
+                    actions = [a for a in raw_actions if a in ALL_PERMISSION_ACTIONS and a in supported]
+                elif is_enabled:
+                    actions = list(supported)
+                else:
+                    actions = []
 
-            CompanyModuleConfig.objects.update_or_create(
-                company=company,
-                menu_key=menu_key,
-                defaults={
-                    'is_enabled': is_enabled,
-                    'allowed_actions': actions,
-                },
-            )
+                CompanyModuleConfig.objects.update_or_create(
+                    company=company,
+                    menu_key=menu_key,
+                    defaults={
+                        'is_enabled': is_enabled,
+                        'allowed_actions': actions,
+                    },
+                )
 
         return JsonResponse({'success': True, 'message': f'Access control updated for {company.name}.'})
     except Exception as e:
@@ -497,14 +589,22 @@ def access_control_restore_defaults(request):
     if not company:
         return JsonResponse({'success': False, 'message': 'Company not found'}, status=404)
 
-    all_valid_keys = {k for items in MODULE_TREE.values() for k in items.keys()}
-    for menu_key in all_valid_keys:
-        CompanyModuleConfig.objects.update_or_create(
-            company=company,
-            menu_key=menu_key,
-            defaults={'is_enabled': True, 'allowed_actions': list(ALL_PERMISSION_ACTIONS)},
-        )
-    return JsonResponse({'success': True, 'message': f'Default permissions restored for {company.name}.'})
+    registry = discover_module_registry()
+    with transaction.atomic():
+        for menu_key, meta in registry['modules'].items():
+            # Safe defaults: core legacy modules enabled with supported actions;
+            # newly discovered modules remain disabled until Super Admin explicitly authorizes them.
+            is_core = meta['legacy_default']
+            actions = list(meta['supported_actions']) if is_core else []
+            CompanyModuleConfig.objects.update_or_create(
+                company=company,
+                menu_key=menu_key,
+                defaults={'is_enabled': is_core, 'allowed_actions': actions},
+            )
+    return JsonResponse({
+        'success': True,
+        'message': f'Default permissions restored for {company.name} (newly discovered modules remain disabled until authorized).',
+    })
 
 
 # ==========================================
@@ -522,14 +622,45 @@ def dynamic_forms_manage(request):
 
     df_setting = None
     allowed_field_types = list(DEFAULT_DYNAMIC_FIELD_TYPES)
-    company_forms = []
+    company_forms_rows = []
+    total_company_submissions = 0
 
     if selected_company:
         df_setting = CompanyDynamicFormSetting.objects.filter(company=selected_company).first()
         allowed_field_types = get_allowed_field_types_for_company(selected_company.id)
-        company_forms = DynamicForm.objects.filter(company_id=selected_company.id).order_by('-id')
+        company_forms_qs = DynamicForm.objects.filter(company_id=selected_company.id).order_by('-id')
+        sub_counts = dict(
+            FormSubmission.objects.filter(company_id=selected_company.id)
+            .values_list('form_id')
+            .annotate(cnt=Count('id'))
+        )
+        total_company_submissions = sum(sub_counts.values())
+        for f in company_forms_qs:
+            company_forms_rows.append({
+                'form': f,
+                'submission_count': sub_counts.get(f.id, 0),
+            })
 
-    templates = GlobalFormTemplate.objects.all().order_by('-updated_at', '-id')
+    templates_qs = GlobalFormTemplate.objects.all().order_by('-updated_at', '-id')
+    comp_map = {c.id: c for c in companies}
+    assigned_by_tpl = {}
+    for df in DynamicForm.objects.filter(source_template_id__isnull=False).order_by('company_id'):
+        comp = comp_map.get(df.company_id)
+        if comp:
+            assigned_by_tpl.setdefault(df.source_template_id, []).append({
+                'company': comp,
+                'form_id': df.id,
+                'source_version': df.source_template_version,
+            })
+
+    templates_rows = [
+        {
+            'template': t,
+            'assigned_companies': assigned_by_tpl.get(t.id, []),
+            'assigned_count': len(assigned_by_tpl.get(t.id, [])),
+        }
+        for t in templates_qs
+    ]
 
     return render(request, 'superadmin/dynamic_forms/index.html', {
         'companies': companies,
@@ -538,8 +669,10 @@ def dynamic_forms_manage(request):
         'df_enabled': df_setting.is_enabled if df_setting else True,
         'allowed_field_types': allowed_field_types,
         'field_type_labels': FIELD_TYPE_LABELS,
-        'company_forms': company_forms,
-        'templates': templates,
+        'company_forms_rows': company_forms_rows,
+        'company_forms_count': len(company_forms_rows),
+        'total_company_submissions': total_company_submissions,
+        'templates_rows': templates_rows,
     })
 
 
@@ -551,7 +684,14 @@ def company_dynamic_form_config_save(request):
         is_enabled = request.POST.get('is_enabled') == '1'
         selected_types = request.POST.getlist('allowed_field_types')
         valid_types = [t for t in selected_types if t in DEFAULT_DYNAMIC_FIELD_TYPES]
-        if not valid_types:
+        if is_enabled and not valid_types:
+            messages.error(request, 'Select at least one permitted field type when Dynamic Forms are enabled.')
+            return redirect(f"/superadmin/dynamic-forms?company_id={company.id}")
+
+        existing = CompanyDynamicFormSetting.objects.filter(company=company).first()
+        if not valid_types and existing and isinstance(existing.allowed_field_types, list):
+            valid_types = list(existing.allowed_field_types)
+        elif not valid_types:
             valid_types = list(DEFAULT_DYNAMIC_FIELD_TYPES)
 
         CompanyDynamicFormSetting.objects.update_or_create(
@@ -571,32 +711,56 @@ def global_template_create(request):
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
         description = request.POST.get('description', '').strip()
+        is_active = request.POST.get('is_active', '1') == '1'
         schema_raw = request.POST.get('form_schema', '{}')
         try:
             schema = json.loads(schema_raw) if isinstance(schema_raw, str) else schema_raw
             if not isinstance(schema, dict):
-                schema = {'columns': [], 'sections': []}
+                raise ValueError('Schema must be a JSON object.')
         except Exception:
-            schema = {'columns': [], 'sections': []}
+            messages.error(request, 'Invalid JSON in form schema.')
+            return render(request, 'superadmin/dynamic_forms/template_form.html', {
+                'template': None,
+                'name_val': name,
+                'desc_val': description,
+                'schema_json': schema_raw,
+            })
 
         if not name:
             messages.error(request, 'Template name is required.')
-            return render(request, 'superadmin/dynamic_forms/template_form.html', {'template': None})
+            return render(request, 'superadmin/dynamic_forms/template_form.html', {
+                'template': None,
+                'name_val': name,
+                'desc_val': description,
+                'schema_json': json.dumps(schema, indent=2),
+            })
 
         GlobalFormTemplate.objects.create(
             name=name,
             description=description,
             form_schema=schema,
             version=1,
-            is_active=True,
+            is_active=is_active,
             created_by=request.session.get('email', 'Super Admin'),
         )
         messages.success(request, f'Global template "{name}" created.')
         return redirect('superadmin_dynamic_forms')
 
+    default_schema = {
+        'columns': ['Observation', 'Remark'],
+        'sections': [
+            {
+                'name': 'General Inspection',
+                'rows': [
+                    {'id': 'cp_1_1', 'name': 'Visual Inspection', 'type': 'ok_nok', 'unit': 'OK / NOK', 'flag_value': 'NOK'}
+                ],
+            }
+        ],
+        'flags': [],
+    }
     return render(request, 'superadmin/dynamic_forms/template_form.html', {
         'template': None,
-        'schema_json': json.dumps({'columns': [], 'sections': [], 'flags': []}, indent=2),
+        'schema_json': json.dumps(default_schema, indent=2),
     })
 
 
@@ -646,35 +810,67 @@ def global_template_edit(request, template_id):
 @super_admin_required
 def global_template_assign(request, template_id):
     template = get_object_or_404(GlobalFormTemplate, id=template_id)
+    existing_map = {
+        df.company_id: df
+        for df in DynamicForm.objects.filter(source_template_id=template.id)
+    }
+
     if request.method == 'POST':
+        if not template.is_active:
+            messages.error(request, f'Global template "{template.name}" is inactive and cannot be assigned.')
+            return redirect('superadmin_dynamic_forms')
+
         company_ids = request.POST.getlist('company_ids')
         assigned_count = 0
-        for cid_raw in company_ids:
-            if not str(cid_raw).isdigit():
-                continue
-            company = Company.objects.filter(id=int(cid_raw), is_deleted=False).first()
-            if not company:
-                continue
-            # Create an independent copy for this company
-            DynamicForm.objects.create(
-                company_id=company.id,
-                form_name=template.name,
-                description=template.description,
-                form_schema=json.loads(json.dumps(template.form_schema or {})),
-                project_ids=[],
-                version=1,
-                source_template_id=template.id,
-                source_template_version=template.version,
-                is_active=1,
-            )
-            assigned_count += 1
+        skipped_count = 0
+        with transaction.atomic():
+            for cid_raw in company_ids:
+                if not str(cid_raw).isdigit():
+                    continue
+                company = Company.objects.filter(id=int(cid_raw), is_deleted=False, status='active').first()
+                if not company:
+                    continue
+                if company.id in existing_map or DynamicForm.objects.filter(company_id=company.id, source_template_id=template.id).exists():
+                    skipped_count += 1
+                    continue
+                # Create an independent copy for this company
+                DynamicForm.objects.create(
+                    company_id=company.id,
+                    form_name=template.name,
+                    description=template.description,
+                    form_schema=json.loads(json.dumps(template.form_schema or {})),
+                    project_ids=[],
+                    version=1,
+                    source_template_id=template.id,
+                    source_template_version=template.version,
+                    is_active=1,
+                )
+                assigned_count += 1
 
-        messages.success(request, f'Template "{template.name}" (v{template.version}) assigned to {assigned_count} company(ies).')
+        if assigned_count and skipped_count:
+            messages.success(
+                request,
+                f'Template "{template.name}" (v{template.version}) assigned to {assigned_count} new company(ies); {skipped_count} already had this template.',
+            )
+        elif assigned_count:
+            messages.success(request, f'Template "{template.name}" (v{template.version}) assigned to {assigned_count} company(ies).')
+        elif skipped_count:
+            messages.warning(request, f'No duplicate copies created: selected company(ies) already have "{template.name}".')
+        else:
+            messages.warning(request, 'No valid active companies were selected.')
         return redirect('superadmin_dynamic_forms')
 
     companies = Company.objects.filter(is_deleted=False, status='active').order_by('name')
+    company_rows = [
+        {
+            'company': c,
+            'existing_form': existing_map.get(c.id),
+        }
+        for c in companies
+    ]
     return render(request, 'superadmin/dynamic_forms/assign_template.html', {
         'template': template,
+        'company_rows': company_rows,
         'companies': companies,
     })
 
@@ -698,11 +894,18 @@ def company_form_inspect(request, form_id):
 @super_admin_required
 def company_configuration_overview(request):
     companies = Company.objects.filter(is_deleted=False).order_by('name')
+    registry = discover_module_registry()
+    all_keys = list(registry['modules'].keys())
     rows = []
-    all_keys = [k for items in MODULE_TREE.values() for k in items.keys()]
     for comp in companies:
         configs = get_company_module_configs(comp.id)
-        enabled_count = sum(1 for k in all_keys if configs.get(k, {}).get('is_enabled', True))
+        enabled_count = 0
+        for k in all_keys:
+            if k in configs:
+                if configs[k]['is_enabled']:
+                    enabled_count += 1
+            elif is_legacy_core_module(k):
+                enabled_count += 1
         df_setting = CompanyDynamicFormSetting.objects.filter(company=comp).first()
         rows.append({
             'company': comp,
@@ -711,4 +914,8 @@ def company_configuration_overview(request):
             'df_enabled': df_setting.is_enabled if df_setting else True,
             'field_types_count': len(get_allowed_field_types_for_company(comp.id)),
         })
-    return render(request, 'superadmin/configuration.html', {'rows': rows})
+    return render(request, 'superadmin/configuration.html', {
+        'rows': rows,
+        'discovered_count': len(registry['newly_discovered']),
+        'unmapped_routes': registry['unmapped_routes'],
+    })

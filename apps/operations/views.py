@@ -14,6 +14,8 @@ from django.contrib import messages
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
 from apps.authentication.decorators import admin_required, employee_required
+from apps.authentication.tenant import get_session_company_id
+from apps.authentication.models import AdminUser
 from apps.operations.models import Project, ProjectDocument, Lead
 from apps.employees.models import Employee, EmployeeAttendance
 from apps.inventory.models import OpeningStock, StockCategory, AssignedStock
@@ -41,36 +43,40 @@ import openpyxl
 # ==========================================
 @admin_required
 def admin_dashboard_view(request):
+    company_id = get_session_company_id(request)
     project_id = request.GET.get('project')
     today = timezone.localdate()
 
-    field_staff_total = Employee.objects.filter(status='active').count()
-    field_staff_on_duty = Employee.objects.filter(status='active').count()
+    company_emps = Employee.objects.filter(company_id=company_id)
+    field_staff_total = company_emps.filter(status='active').count()
+    field_staff_on_duty = company_emps.filter(status='active').count()
 
-    total_projects = Project.objects.count()
-    planning_projects = Project.objects.filter(status='planning').count()
-    active_projects = Project.objects.filter(status='in_progress').count()
-    on_hold_projects = Project.objects.filter(status='on_hold').count()
+    company_projects = Project.objects.filter(company_id=company_id)
+    total_projects = company_projects.count()
+    planning_projects = company_projects.filter(status='planning').count()
+    active_projects = company_projects.filter(status='in_progress').count()
+    on_hold_projects = company_projects.filter(status='on_hold').count()
 
-    exp_qs = Expense.objects.all()
+    exp_qs = Expense.objects.filter(company_id=company_id)
     if project_id:
         exp_qs = exp_qs.filter(project_id=project_id)
     
     expenses_approved = exp_qs.filter(status='approved').aggregate(s=Sum('amount'))['s'] or 0
     expenses_pending = exp_qs.filter(status='pending').aggregate(s=Sum('amount'))['s'] or 0
 
-    stock_val = OpeningStock.objects.annotate(
+    stock_val = OpeningStock.objects.filter(company_id=company_id).annotate(
         val=ExpressionWrapper(F('quantity') * F('rate'), output_field=DecimalField())
     ).aggregate(s=Sum('val'))['s'] or 0
 
-    attendance_today = EmployeeAttendance.objects.filter(punch_in__date=today).count()
-    att_qs = EmployeeAttendance.objects.filter(punch_in__date=today).order_by('-punch_in')
+    own_emp_ids = list(company_emps.values_list('id', flat=True))
+    attendance_today = EmployeeAttendance.objects.filter(employee_id__in=own_emp_ids, punch_in__date=today).count()
+    att_qs = EmployeeAttendance.objects.filter(employee_id__in=own_emp_ids, punch_in__date=today).order_by('-punch_in')
     
-    emp_map = {e.id: e.name for e in Employee.objects.all()}
+    emp_map = {e.id: e.name for e in company_emps}
     
     # Map employees to their projects via field_staff list or site_manager
     emp_project_map = {}
-    for p in Project.objects.all():
+    for p in company_projects:
         p_name = p.project_name or p.client_name or f"Project #{p.id}"
         if p.site_manager:
             emp_project_map[p.site_manager] = p_name
@@ -90,7 +96,7 @@ def admin_dashboard_view(request):
             'punch_out': att.punch_out,
         })
 
-    selected_project = Project.objects.filter(id=project_id).first() if project_id else None
+    selected_project = company_projects.filter(id=project_id).first() if project_id else None
 
     # Dynamic Funnel data from Lead model
     lead_stages = [
@@ -101,7 +107,8 @@ def admin_dashboard_view(request):
         ('won', 'Won')
     ]
     funnel_labels = [label for _, label in lead_stages]
-    lead_counts = {item['status']: item['cnt'] for item in Lead.objects.values('status').annotate(cnt=Count('id'))}
+    company_leads = Lead.objects.filter(company_id=company_id)
+    lead_counts = {item['status']: item['cnt'] for item in company_leads.values('status').annotate(cnt=Count('id'))}
     total_leads = sum(lead_counts.values())
     if total_leads > 0:
         funnel_data = [lead_counts.get(st, 0) for st, _ in lead_stages]
@@ -109,7 +116,7 @@ def admin_dashboard_view(request):
         funnel_data = [100, 85, 60, 40, 25]
 
     # Dynamic Energy trend curve based on capacity
-    total_kw = Lead.objects.aggregate(s=Sum('system_size'))['s'] or 50.0
+    total_kw = company_leads.aggregate(s=Sum('system_size'))['s'] or 50.0
     total_mw = float(total_kw) / 1000.0
     months = ['Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec', 'Jan', 'Feb', 'Mar', 'Apr', 'May']
     seasonal_factors = [0.85, 0.90, 0.95, 1.05, 1.10, 1.00, 0.95, 0.92, 0.88, 0.94, 1.02, 1.08]
@@ -148,9 +155,10 @@ def admin_dashboard_view(request):
 
 @admin_required
 def admin_projects_json_view(request):
-    sites = {s.id: s.site_address for s in SiteMaster.objects.all()}
+    company_id = get_session_company_id(request)
+    sites = {s.id: s.site_address for s in SiteMaster.objects.filter(company_id=company_id)}
     projects = []
-    for p in Project.objects.order_by('-created_at'):
+    for p in Project.objects.filter(company_id=company_id).order_by('-created_at'):
         projects.append({
             'id': p.id,
             'client_name': p.client_name,
@@ -163,16 +171,17 @@ def admin_projects_json_view(request):
 @employee_required
 def employee_dashboard_view(request):
     user_id = request.session.get('user_id')
-    employee = get_object_or_404(Employee, id=user_id)
+    company_id = get_session_company_id(request)
+    employee = get_object_or_404(Employee, id=user_id, company_id=company_id)
     
     projects = []
-    for p in Project.objects.all():
+    for p in Project.objects.filter(company_id=company_id):
         staff_list = p.field_staff if isinstance(p.field_staff, list) else []
         if p.site_manager == user_id or str(user_id) in [str(x) for x in staff_list]:
             projects.append(p)
 
     from apps.masters.models import DesignationMaster
-    desig = DesignationMaster.objects.filter(id=employee.role).first()
+    desig = DesignationMaster.objects.filter(id=employee.role, company_id=company_id).first()
 
     return render(request, 'admin/employee-dashboard.html', {
         'employee': employee,
@@ -186,14 +195,15 @@ def employee_dashboard_view(request):
 # ==========================================
 @admin_required
 def projects_index(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
-    qs = Project.objects.all()
+    qs = Project.objects.filter(company_id=company_id)
 
     if search:
         qs = qs.filter(client_name__icontains=search)
 
-    sites_map = {s.id: s for s in SiteMaster.objects.all()}
-    emp_map = {e.id: e.name for e in Employee.objects.all()}
+    sites_map = {s.id: s for s in SiteMaster.objects.filter(company_id=company_id)}
+    emp_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
 
     projects = []
     for p in qs.order_by('-created_at'):
@@ -222,13 +232,14 @@ def projects_index(request):
             'created_at': p.created_at,
         })
 
+    base_qs = Project.objects.filter(company_id=company_id)
     data = {
-        'total_projects': Project.objects.count(),
-        'active_projects': Project.objects.filter(status='in_progress').count(),
-        'completed_projects': Project.objects.filter(status='completed').count(),
-        'planning_projects': Project.objects.filter(status='planning').count(),
-        'on_hold_projects': Project.objects.filter(status='on_hold').count(),
-        'maintenance_projects': Project.objects.filter(status='maintenance').count(),
+        'total_projects': base_qs.count(),
+        'active_projects': base_qs.filter(status='in_progress').count(),
+        'completed_projects': base_qs.filter(status='completed').count(),
+        'planning_projects': base_qs.filter(status='planning').count(),
+        'on_hold_projects': base_qs.filter(status='on_hold').count(),
+        'maintenance_projects': base_qs.filter(status='maintenance').count(),
     }
 
     return render(request, 'admin/operation/projects.html', {
@@ -239,8 +250,9 @@ def projects_index(request):
 
 @admin_required
 def project_stock_categories_json(request):
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip()
-    qs = StockCategory.objects.all()
+    qs = StockCategory.objects.filter(company_id=company_id)
     if search:
         qs = qs.filter(category_name__icontains=search)
     data = [{'id': c.id, 'category_name': c.category_name} for c in qs[:50]]
@@ -249,12 +261,13 @@ def project_stock_categories_json(request):
 
 @admin_required
 def project_stock_items_json(request):
+    company_id = get_session_company_id(request)
     category_id = request.GET.get('category')
     search = request.GET.get('search', '').strip()
     if not category_id:
         return JsonResponse([], safe=False)
 
-    qs = OpeningStock.objects.filter(category=category_id)
+    qs = OpeningStock.objects.filter(company_id=company_id, category=category_id)
     if search:
         qs = qs.filter(item_name__icontains=search)
 
@@ -270,15 +283,16 @@ def project_stock_items_json(request):
 
 @admin_required
 def project_create(request):
-    site_managers = Employee.objects.order_by('name')
-    field_staff = Employee.objects.order_by('name')
-    stock_categories = StockCategory.objects.order_by('category_name')
-    sites = SiteMaster.objects.order_by('site_name')
-    document_types = DocumentTypeMaster.objects.filter(status='active').order_by('type_name')
+    company_id = get_session_company_id(request)
+    site_managers = Employee.objects.filter(company_id=company_id).order_by('name')
+    field_staff = Employee.objects.filter(company_id=company_id).order_by('name')
+    stock_categories = StockCategory.objects.filter(company_id=company_id).order_by('category_name')
+    sites = SiteMaster.objects.filter(company_id=company_id).order_by('site_name')
+    document_types = DocumentTypeMaster.objects.filter(company_id=company_id, status='active').order_by('type_name')
 
     # Available master activities & forms for Step 4: Add Activity
-    master_activities = ActivityMaster.objects.filter(status='active').select_related('form').order_by('activity_title')
-    available_forms = DynamicForm.objects.filter(is_active=1).order_by('form_name')
+    master_activities = ActivityMaster.objects.filter(company_id=company_id, status='active').select_related('form').order_by('activity_title')
+    available_forms = DynamicForm.objects.filter(company_id=company_id, is_active=1).order_by('form_name')
     frequency_choices = [f[0] for f in ActivityMaster.FREQUENCY_CHOICES]
 
     status_options = ['planning', 'in_progress', 'completed', 'on_hold', 'maintenance']
@@ -300,19 +314,20 @@ def project_create(request):
 
 @admin_required
 def project_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         client_name = request.POST.get('client_name', '').strip()
         project_name = request.POST.get('project_name', '').strip()
         site_id = request.POST.get('site_id')
         status = request.POST.get('status', 'planning')
 
-        if not client_name or not site_id:
-            messages.error(request, 'Client name and site are required.')
+        if not client_name or not site_id or not str(site_id).isdigit() or not SiteMaster.objects.filter(id=int(site_id), company_id=company_id).exists():
+            messages.error(request, 'Valid client name and company site are required.')
             return redirect('admin_projects_create')
 
         site_manager_raw = request.POST.get('site_manager', '').strip()
         site_manager_id = int(site_manager_raw) if site_manager_raw.isdigit() else None
-        if site_manager_id and not Employee.objects.filter(id=site_manager_id).exists():
+        if site_manager_id and not Employee.objects.filter(id=site_manager_id, company_id=company_id).exists():
             messages.error(request, 'Selected Site Manager does not exist.')
             return redirect('admin_projects_create')
 
@@ -376,7 +391,7 @@ def project_store(request):
                 continue
             seen_activities.add(act_id_int)
 
-            activity_obj = ActivityMaster.objects.filter(id=act_id_int).first()
+            activity_obj = ActivityMaster.objects.filter(id=act_id_int, company_id=company_id).first()
             if not activity_obj:
                 messages.error(request, f'Selected activity (ID {act_id_int}) does not exist.')
                 return redirect('admin_projects_create')
@@ -397,7 +412,7 @@ def project_store(request):
                 )
                 return redirect('admin_projects_create')
 
-            if not Employee.objects.filter(id=assigned_emp_id).exists():
+            if not Employee.objects.filter(id=assigned_emp_id, company_id=company_id).exists():
                 messages.error(
                     request,
                     f'Selected staff member for "{activity_obj.activity_title}" does not exist.'
@@ -417,7 +432,7 @@ def project_store(request):
 
         with transaction.atomic():
             project = Project.objects.create(
-                company_id=request.session.get('company_id', 1),
+                company_id=company_id,
                 project_name=project_name,
                 client_name=client_name,
                 site_id=int(site_id),
@@ -497,10 +512,11 @@ def project_show(request, id):
     Project Stock & Document Popup (JSON).
     Matches Laravel AdminProjectController::show.
     """
-    project = get_object_or_404(Project, id=id)
+    company_id = get_session_company_id(request)
+    project = get_object_or_404(Project, id=id, company_id=company_id)
 
-    stock_items_map = {item.id: item for item in OpeningStock.objects.all()}
-    cat_map = {c.id: c.category_name for c in StockCategory.objects.all()}
+    stock_items_map = {item.id: item for item in OpeningStock.objects.filter(company_id=company_id)}
+    cat_map = {c.id: c.category_name for c in StockCategory.objects.filter(company_id=company_id)}
 
     assigned_stock = []
     for ast in AssignedStock.objects.filter(project_id=id):
@@ -515,7 +531,7 @@ def project_show(request, id):
                 'qty': float(ast.qty),
             })
 
-    doc_types_map = {dt.id: dt.type_name for dt in DocumentTypeMaster.objects.all()}
+    doc_types_map = {dt.id: dt.type_name for dt in DocumentTypeMaster.objects.filter(company_id=company_id)}
     documents = []
     for doc in ProjectDocument.objects.filter(project_id=id):
         file_paths = [p for p in doc.file.split(',') if p]
@@ -541,12 +557,13 @@ def project_show(request, id):
 
 @admin_required
 def project_edit(request, id):
-    project = get_object_or_404(Project, id=id)
-    site_managers = Employee.objects.order_by('name')
-    field_staff = Employee.objects.order_by('name')
-    stock_categories = StockCategory.objects.order_by('category_name')
-    sites = SiteMaster.objects.order_by('site_name')
-    document_types = DocumentTypeMaster.objects.filter(status='active').order_by('type_name')
+    company_id = get_session_company_id(request)
+    project = get_object_or_404(Project, id=id, company_id=company_id)
+    site_managers = Employee.objects.filter(company_id=company_id).order_by('name')
+    field_staff = Employee.objects.filter(company_id=company_id).order_by('name')
+    stock_categories = StockCategory.objects.filter(company_id=company_id).order_by('category_name')
+    sites = SiteMaster.objects.filter(company_id=company_id).order_by('site_name')
+    document_types = DocumentTypeMaster.objects.filter(company_id=company_id, status='active').order_by('type_name')
 
     assigned_stock = AssignedStock.objects.filter(project_id=id)
     project_documents = ProjectDocument.objects.filter(project_id=id)
@@ -570,7 +587,8 @@ def project_edit(request, id):
 
 @admin_required
 def project_update(request, id):
-    project = get_object_or_404(Project, id=id)
+    company_id = get_session_company_id(request)
+    project = get_object_or_404(Project, id=id, company_id=company_id)
 
     if request.method == 'POST':
         client_name = request.POST.get('client_name', '').strip()
@@ -661,7 +679,8 @@ def project_update(request, id):
 
 @admin_required
 def project_destroy(request, id):
-    project = get_object_or_404(Project, id=id)
+    company_id = get_session_company_id(request)
+    project = get_object_or_404(Project, id=id, company_id=company_id)
     project.delete()
     messages.success(request, 'Project removed successfully.')
     return redirect('admin_projects_index')
@@ -669,11 +688,13 @@ def project_destroy(request, id):
 
 @admin_required
 def remove_project_document(request, id):
+    company_id = get_session_company_id(request)
+    project = get_object_or_404(Project, id=id, company_id=company_id)
     if request.method == 'POST':
         doc_id = request.POST.get('document_id')
         file_to_remove = request.POST.get('file')
 
-        doc = ProjectDocument.objects.filter(id=doc_id, project_id=id).first()
+        doc = ProjectDocument.objects.filter(id=doc_id, project_id=project.id).first()
         if not doc:
             messages.error(request, 'Document not found.')
             return redirect('admin_projects_edit', id=id)
@@ -716,10 +737,11 @@ def maintenance_charts_view(request):
 # ==========================================
 @admin_required
 def lead_report(request):
+    company_id = get_session_company_id(request)
     from_date = request.GET.get('from', '')
     to_date = request.GET.get('to', '')
 
-    qs = Lead.objects.all().order_by('-created_at')
+    qs = Lead.objects.filter(company_id=company_id).order_by('-created_at')
     if from_date:
         qs = qs.filter(created_at__date__gte=from_date)
     if to_date:
@@ -751,7 +773,8 @@ def lead_report(request):
 
 @admin_required
 def lead_report_excel(request):
-    qs = Lead.objects.all().order_by('-created_at')
+    company_id = get_session_company_id(request)
+    qs = Lead.objects.filter(company_id=company_id).order_by('-created_at')
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Leads Report"
@@ -781,8 +804,9 @@ def lead_report_excel(request):
 # ==========================================
 @admin_required
 def staff_index(request):
-    company_id = request.session.get('company_id', 1)
-    designations_map = {d.id: d.designation_name for d in DesignationMaster.objects.all()}
+    company_id = get_session_company_id(request)
+    designations_qs = DesignationMaster.objects.filter(company_id=company_id).order_by('designation_name')
+    designations_map = {d.id: d.designation_name for d in designations_qs}
     
     employees = Employee.objects.filter(company_id=company_id).order_by('-id')
     staff_list = []
@@ -807,7 +831,7 @@ def staff_index(request):
             'created_at': emp.created_at,
         })
 
-    designations = DesignationMaster.objects.all().order_by('designation_name')
+    designations = designations_qs
 
     return render(request, 'admin/staffmanagement.html', {
         'staffMembers': staff_list,
@@ -821,6 +845,7 @@ def staff_index(request):
 
 @admin_required
 def staff_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         name = request.POST.get('name', '').strip()
         role = request.POST.get('role')
@@ -834,12 +859,16 @@ def staff_store(request):
             messages.error(request, 'Please fill in all required fields.')
             return redirect('admin_staff_index')
 
-        if Employee.objects.filter(app_username=app_username).exists():
+        if not str(role).isdigit() or not DesignationMaster.objects.filter(id=int(role), company_id=company_id).exists():
+            messages.error(request, 'Invalid designation selected for your company.')
+            return redirect('admin_staff_index')
+
+        if Employee.objects.filter(app_username__iexact=app_username).exists() or AdminUser.objects.filter(email__iexact=app_username).exists():
             messages.error(request, 'App username already exists.')
             return redirect('admin_staff_index')
 
         Employee.objects.create(
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
             name=name,
             role=int(role) if role and role.isdigit() else None,
             app_username=app_username,
@@ -856,11 +885,12 @@ def staff_store(request):
 
 @admin_required
 def staff_update(request, id):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
-        emp = get_object_or_404(Employee, id=id)
+        emp = get_object_or_404(Employee, id=id, company_id=company_id)
         emp.name = request.POST.get('name', emp.name).strip()
         role = request.POST.get('role')
-        if role and role.isdigit():
+        if role and role.isdigit() and DesignationMaster.objects.filter(id=int(role), company_id=company_id).exists():
             emp.role = int(role)
         emp.email = request.POST.get('email', emp.email).strip() or None
         emp.phone = request.POST.get('phone', emp.phone).strip() or None
@@ -878,8 +908,9 @@ def staff_update(request, id):
 
 @admin_required
 def staff_destroy(request, id):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
-        emp = get_object_or_404(Employee, id=id)
+        emp = get_object_or_404(Employee, id=id, company_id=company_id)
         emp.delete()
         messages.success(request, 'Staff member removed successfully.')
         return redirect('admin_staff_index')
@@ -966,8 +997,9 @@ def project_activities_index(request):
     - Ascending sort by scheduled_date, then id
     - Server-side pagination: 7 records per page
     """
+    company_id = get_session_company_id(request)
     today = timezone.localdate()
-    projects_list = list(Project.objects.order_by('project_name', 'client_name'))
+    projects_list = list(Project.objects.filter(company_id=company_id).order_by('project_name', 'client_name'))
     project_ids_set = {str(p.id) for p in projects_list}
 
     raw_project_id = request.GET.get('project', '').strip()
@@ -1078,7 +1110,7 @@ def project_activities_index(request):
         if inst.form_submission and inst.form_submission.emp_id and not inst.submitted_by_id
     }
     sub_emp_map = {
-        e.id: e.name for e in Employee.objects.filter(id__in=sub_emp_ids)
+        e.id: e.name for e in Employee.objects.filter(id__in=sub_emp_ids, company_id=company_id)
     } if sub_emp_ids else {}
 
     flag_details_map = {}
@@ -1117,7 +1149,7 @@ def project_activities_index(request):
 
     # Summary metrics scoped to selected project (or zero when no project exists)
     if project_id:
-        project_instances = ProjectActivityInstance.objects.filter(project_id=int(project_id))
+        project_instances = ProjectActivityInstance.objects.filter(project_id=int(project_id), company_id=company_id)
     else:
         project_instances = ProjectActivityInstance.objects.none()
 
@@ -1129,8 +1161,8 @@ def project_activities_index(request):
         'exceptions': project_instances.filter(status__in=['Unable to Complete', 'Exception Reported']).count(),
     }
 
-    activities_list = ActivityMaster.objects.order_by('activity_title')
-    employees_list = Employee.objects.filter(status='active').order_by('name')
+    activities_list = ActivityMaster.objects.filter(company_id=company_id).order_by('activity_title')
+    employees_list = Employee.objects.filter(company_id=company_id, status='active').order_by('name')
     status_choices = [s[0] for s in ProjectActivityInstance.STATUS_CHOICES]
 
     frequency_default_ranges = {}
@@ -1175,6 +1207,7 @@ def project_activity_instance_detail(request, instance_id):
     Activity information, project info, attached form, submitted form answers,
     before/after photos, employee remarks, and issue/exception details.
     """
+    company_id = get_session_company_id(request)
     instance = get_object_or_404(
         ProjectActivityInstance.objects.select_related(
             'project',
@@ -1186,7 +1219,8 @@ def project_activity_instance_detail(request, instance_id):
             'submitted_by',
             'form_submission'
         ).prefetch_related('photos', 'issues'),
-        id=instance_id
+        id=instance_id,
+        company_id=company_id,
     )
 
     before_photos = [p for p in instance.photos.all() if p.photo_stage == 'Before']
@@ -1227,7 +1261,8 @@ def project_activity_review_issue(request, instance_id):
     """
     Allows Admin to review and update status/remarks on reported activity exceptions.
     """
-    instance = get_object_or_404(ProjectActivityInstance, id=instance_id)
+    company_id = get_session_company_id(request)
+    instance = get_object_or_404(ProjectActivityInstance, id=instance_id, company_id=company_id)
     if request.method == 'POST':
         issue_id = request.POST.get('issue_id')
         new_status = request.POST.get('status', 'Under Review')
