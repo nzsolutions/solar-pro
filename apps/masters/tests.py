@@ -2,6 +2,7 @@ import datetime
 from unittest.mock import patch
 from django.test import TestCase, Client
 from django.utils import timezone
+from apps.authentication.models import AdminUser
 from apps.employees.models import Employee
 from apps.operations.models import Project, ProjectActivity, ProjectActivityInstance
 from apps.dynamic_forms.models import DynamicForm
@@ -188,6 +189,10 @@ class ActivitySchedulingApprovedLeaveReassignmentTests(TestCase):
         )
 
         # Admin session login
+        AdminUser.objects.get_or_create(
+            id=1,
+            defaults={'name': 'Admin', 'email': 'admin@solarpro.local', 'password': 'pwd', 'company_id': 1, 'is_admin': 1, 'is_super_admin': False, 'status': 'active'},
+        )
         session = self.client.session
         session['user_id'] = 1
         session['is_admin'] = 1

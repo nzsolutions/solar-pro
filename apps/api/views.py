@@ -21,6 +21,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 
 from apps.authentication.hashers import LaravelBcryptPasswordHasher
+from apps.authentication.tenant import is_company_active, is_dynamic_forms_enabled_for_company
 from apps.dynamic_forms.models import DynamicForm, FormSubmission
 from apps.dynamic_forms.flag_service import evaluate_form_submission
 from apps.employees.models import Employee, EmployeeAttendance, EmployeeOTP
@@ -167,6 +168,12 @@ def login(request):
             return JsonResponse({
                 'success': False,
                 'message': 'Your account is inactive. Please contact the administrator.'
+            }, status=403)
+
+        if not is_company_active(employee.company_id):
+            return JsonResponse({
+                'success': False,
+                'message': 'Your company account is inactive. Please contact the administrator.'
             }, status=403)
 
         if fcm_token:
@@ -1044,11 +1051,34 @@ def get_dynamic_forms(request):
         project_id = data.get('project_id') or request.GET.get('project_id')
         company_id = data.get('company_id') or request.GET.get('company_id')
 
+        emp_obj = None
+        if emp_id:
+            emp_obj = Employee.objects.filter(id=emp_id).first()
+            if not emp_obj:
+                return JsonResponse({'success': False, 'message': 'Employee not found.'}, status=404)
+            if not is_company_active(emp_obj.company_id):
+                return JsonResponse({'success': False, 'message': 'Your company account is inactive.'}, status=403)
+            if company_id and str(company_id).isdigit() and int(company_id) != emp_obj.company_id:
+                return JsonResponse({'success': False, 'message': 'Access denied for requested company.'}, status=403)
+            company_id = emp_obj.company_id
+
+        if company_id and str(company_id).isdigit():
+            if not is_company_active(int(company_id)):
+                return JsonResponse({'success': False, 'message': 'Company account is inactive.'}, status=403)
+            if not is_dynamic_forms_enabled_for_company(int(company_id)):
+                return JsonResponse({'success': False, 'message': 'Dynamic forms are disabled for your company.'}, status=403)
+
         if emp_id and project_id:
             try:
                 emp_id_int = int(emp_id)
                 proj = Project.objects.filter(id=project_id).first()
                 if proj:
+                    if emp_obj and proj.company_id != emp_obj.company_id:
+                        return JsonResponse({
+                            'success': False,
+                            'message': 'This project does not belong to your company.',
+                            'data': []
+                        }, status=403)
                     staff_list = proj.field_staff if isinstance(proj.field_staff, list) else []
                     is_assigned = (proj.site_manager == emp_id_int or emp_id_int in staff_list or str(emp_id) in [str(x) for x in staff_list])
                     if not is_assigned:
@@ -1134,10 +1164,16 @@ def submit_form(request):
         employee = Employee.objects.filter(id=emp_id).first()
         if not employee:
             return JsonResponse({'success': False, 'message': 'Employee not found.'}, status=404)
+        if not is_company_active(employee.company_id):
+            return JsonResponse({'success': False, 'message': 'Your company account is inactive.'}, status=403)
+        if not is_dynamic_forms_enabled_for_company(employee.company_id):
+            return JsonResponse({'success': False, 'message': 'Dynamic forms are disabled for your company.'}, status=403)
 
         form = DynamicForm.objects.filter(id=form_id).first()
         if not form:
             return JsonResponse({'success': False, 'message': 'Form template not found.'}, status=404)
+        if form.company_id != employee.company_id:
+            return JsonResponse({'success': False, 'message': 'You are not authorized to submit a form from another company.'}, status=403)
 
         if not project_id:
             last_att = EmployeeAttendance.objects.filter(
@@ -1243,6 +1279,8 @@ def submit_form(request):
         submission = FormSubmission.objects.create(
             company_id=employee.company_id,
             form_id=form_id,
+            form_version=form.version or 1,
+            form_schema_snapshot=form.form_schema or {},
             project_id=project_id,
             emp_id=emp_id,
             submission_data=sub_dict,
@@ -1269,11 +1307,12 @@ def submit_form(request):
 @csrf_exempt
 def get_employee_submissions(request, emp_id):
     try:
-        if not Employee.objects.filter(id=emp_id).exists():
+        employee = Employee.objects.filter(id=emp_id).first()
+        if not employee:
             return JsonResponse({'success': False, 'message': 'Employee not found.'}, status=404)
 
-        forms = {f.id: f.form_name for f in DynamicForm.objects.all()}
-        submissions = FormSubmission.objects.filter(emp_id=emp_id).order_by('-created_at')
+        forms = {f.id: f.form_name for f in DynamicForm.objects.filter(company_id=employee.company_id)}
+        submissions = FormSubmission.objects.filter(emp_id=emp_id, company_id=employee.company_id).order_by('-created_at')
 
         res = []
         for s in submissions:
@@ -1888,6 +1927,8 @@ def _resolve_employee_auth(request):
             return None, "Employee not registered.", 400
         if emp.status != 'active':
             return None, "Employee account is inactive.", 401
+        if not is_company_active(emp.company_id):
+            return None, "Company account is inactive.", 401
 
         for raw_id in supplied_ids:
             try:
@@ -1915,6 +1956,8 @@ def _resolve_employee_auth(request):
             return None, "Employee not registered.", 400
         if emp.status != 'active':
             return None, "Employee account is inactive.", 401
+        if not is_company_active(emp.company_id):
+            return None, "Company account is inactive.", 401
         return emp, None, 200
     except Exception as e:
         return None, str(e), 400
@@ -2025,9 +2068,9 @@ def get_employee_activities(request):
         status = data.get('status') or request.GET.get('status')
         date_str = data.get('date') or request.GET.get('date')
 
-        # Permitted projects: employee is site_manager or in field_staff
+        # Permitted projects: employee is site_manager or in field_staff within their own company
         accessible_project_ids = []
-        for p in Project.objects.all():
+        for p in Project.objects.filter(company_id=employee.company_id):
             staff = p.field_staff if isinstance(p.field_staff, list) else []
             if p.site_manager == employee.id or str(employee.id) in [str(x) for x in staff]:
                 accessible_project_ids.append(p.id)
@@ -2035,6 +2078,8 @@ def get_employee_activities(request):
         # Show activities strictly assigned to this employee, OR unassigned activities in projects they access.
         # Tasks assigned to another employee are NOT shown in this employee's assigned feed.
         qs = ProjectActivityInstance.objects.filter(
+            company_id=employee.company_id
+        ).filter(
             Q(assigned_employee=employee) |
             (Q(project_id__in=accessible_project_ids) & Q(assigned_employee__isnull=True))
         ).select_related('project', 'activity', 'project_activity', 'project_activity__form')

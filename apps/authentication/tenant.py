@@ -7,6 +7,10 @@ from apps.superadmin.models import (
 )
 from apps.masters.models import AccessControl
 from apps.employees.models import Employee
+from apps.superadmin.module_registry import (
+    get_module_supported_actions,
+    is_legacy_core_module,
+)
 
 
 DYNAMIC_FORM_MENU_KEYS = {'add-form', 'all-forms', 'form-submissions'}
@@ -49,7 +53,10 @@ def get_company_module_configs(company_id):
     configs = CompanyModuleConfig.objects.filter(company_id=company_id)
     result = {}
     for cfg in configs:
-        actions = cfg.allowed_actions if isinstance(cfg.allowed_actions, list) and cfg.allowed_actions else list(ALL_PERMISSION_ACTIONS)
+        if isinstance(cfg.allowed_actions, list):
+            actions = [a for a in cfg.allowed_actions if a in ALL_PERMISSION_ACTIONS]
+        else:
+            actions = get_module_supported_actions(cfg.menu_key)
         result[cfg.menu_key] = {
             'is_enabled': bool(cfg.is_enabled),
             'allowed_actions': actions,
@@ -69,6 +76,7 @@ def is_dynamic_forms_enabled_for_company(company_id):
 def is_module_enabled_for_company(company_id, menu_key):
     """
     Checks whether Super Admin has enabled the given module for the company.
+    Newly discovered / non-core modules default to False until Super Admin enables them.
     Also enforces CompanyDynamicFormSetting.is_enabled for dynamic form modules.
     """
     if not company_id or not is_company_active(company_id):
@@ -79,7 +87,7 @@ def is_module_enabled_for_company(company_id, menu_key):
 
     cfg = CompanyModuleConfig.objects.filter(company_id=company_id, menu_key=menu_key).first()
     if cfg is None:
-        return True
+        return is_legacy_core_module(menu_key)
     return bool(cfg.is_enabled)
 
 
@@ -98,7 +106,10 @@ def get_company_enabled_modules(company_id, all_module_keys):
         if key in DYNAMIC_FORM_MENU_KEYS and not df_enabled:
             continue
         cfg = configs.get(key)
-        if cfg is None or cfg['is_enabled']:
+        if cfg is None:
+            if is_legacy_core_module(key):
+                enabled.append(key)
+        elif cfg['is_enabled']:
             enabled.append(key)
     return enabled
 
@@ -111,10 +122,10 @@ def get_company_module_actions(company_id, menu_key):
         return set()
     cfg = CompanyModuleConfig.objects.filter(company_id=company_id, menu_key=menu_key).first()
     if cfg is None:
-        return set(ALL_PERMISSION_ACTIONS)
-    if isinstance(cfg.allowed_actions, list) and cfg.allowed_actions:
+        return set(get_module_supported_actions(menu_key)) if is_legacy_core_module(menu_key) else set()
+    if isinstance(cfg.allowed_actions, list):
         return set(cfg.allowed_actions) & set(ALL_PERMISSION_ACTIONS)
-    return set(ALL_PERMISSION_ACTIONS)
+    return set(get_module_supported_actions(menu_key))
 
 
 def _extract_role_actions(permissions_field, company_actions):
@@ -198,6 +209,19 @@ def get_effective_permissions(request, menu_key):
 
 def has_module_permission(request, menu_key, action='view'):
     return action in get_effective_permissions(request, menu_key)
+
+
+def has_route_permission(request, requirements):
+    """
+    Given [(menu_key, action), ...] for a route, returns True if at least one
+    (module, action) pair is enabled and permitted for the authenticated user.
+    """
+    if not requirements:
+        return True
+    for menu_key, action in requirements:
+        if action in get_effective_permissions(request, menu_key):
+            return True
+    return False
 
 
 def get_allowed_field_types_for_company(company_id):

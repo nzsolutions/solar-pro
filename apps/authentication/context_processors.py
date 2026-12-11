@@ -1,5 +1,5 @@
 from apps.employees.models import Employee
-from apps.authentication.decorators import MODULE_ROUTE_MAPPING
+from apps.superadmin.module_registry import get_all_module_keys
 from apps.authentication.tenant import (
     get_active_company,
     get_company_enabled_modules,
@@ -29,7 +29,7 @@ def allowed_modules_processor(request):
         return {'allowedModules': [], 'is_super_admin': False, 'current_company': None}
 
     is_admin = request.session.get('is_admin')
-    all_keys = list(MODULE_ROUTE_MAPPING.keys())
+    all_keys = get_all_module_keys(include_discovered=True)
 
     if is_admin == 1:
         allowed = get_company_enabled_modules(company.id, all_keys)

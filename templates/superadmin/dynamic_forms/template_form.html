@@ -1,0 +1,50 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}{% if template %}Edit Global Template{% else %}Create Global Template{% endif %} - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">{% if template %}Edit Global Form Template: {{ template.name }} (v{{ template.version }}){% else %}Create Global Form Template{% endif %}</h3>
+        <p class="text-muted mb-0">
+            {% if template %}Saving increments template version without overwriting existing company-customized forms.{% else %}Design a reusable template to assign across companies.{% endif %}
+        </p>
+    </div>
+    <a href="{% url 'superadmin_dynamic_forms' %}" class="btn btn-outline-secondary">Back to Dynamic Forms</a>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-body p-4">
+        <form method="post">
+            {% csrf_token %}
+            <div class="row g-3">
+                <div class="col-md-8">
+                    <label class="form-label fw-semibold">Template Name *</label>
+                    <input type="text" name="name" class="form-control" value="{% if template %}{{ template.name }}{% else %}{{ name_val|default:'' }}{% endif %}" required>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Status</label>
+                    <select name="is_active" class="form-select">
+                        <option value="1" {% if not template or template.is_active %}selected{% endif %}>Active</option>
+                        <option value="0" {% if template and not template.is_active %}selected{% endif %}>Inactive</option>
+                    </select>
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold">Description</label>
+                    <textarea name="description" rows="2" class="form-control">{% if template %}{{ template.description|default:'' }}{% else %}{{ desc_val|default:'' }}{% endif %}</textarea>
+                </div>
+                <div class="col-12">
+                    <label class="form-label fw-semibold">Form Schema (JSON) *</label>
+                    <textarea name="form_schema" rows="14" class="form-control font-monospace" required>{{ schema_json }}</textarea>
+                    <small class="text-muted">Provide valid JSON containing <code>columns</code>, <code>sections</code>, and optional <code>flags</code>.</small>
+                </div>
+            </div>
+            <div class="mt-4 d-flex gap-2">
+                <button type="submit" class="btn btn-warning text-white fw-semibold px-4">
+                    {% if template %}Save New Version (v{{ template.version|add:1 }}){% else %}Create Global Template{% endif %}
+                </button>
+                <a href="{% url 'superadmin_dynamic_forms' %}" class="btn btn-outline-secondary">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

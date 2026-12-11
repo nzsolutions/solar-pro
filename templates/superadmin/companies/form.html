@@ -14,42 +14,42 @@
             <div class="row g-3">
                 <div class="col-md-6">
                     <label class="form-label fw-semibold">Company Name *</label>
-                    <input type="text" name="name" class="form-control" value="{{ company.name|default:'' }}" required>
+                    <input type="text" name="name" class="form-control" value="{% if company %}{{ company.name }}{% else %}{{ form_data.name|default:'' }}{% endif %}" required>
                 </div>
                 <div class="col-md-6">
                     <label class="form-label fw-semibold">Company Code / Slug *</label>
-                    <input type="text" name="code" class="form-control" value="{{ company.code|default:'' }}" placeholder="auto-generated if blank">
+                    <input type="text" name="code" class="form-control" value="{% if company %}{{ company.code }}{% else %}{{ form_data.code|default:'' }}{% endif %}" placeholder="auto-generated if blank">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Contact Person</label>
-                    <input type="text" name="contact_person" class="form-control" value="{{ company.contact_person|default:'' }}">
+                    <input type="text" name="contact_person" class="form-control" value="{% if company %}{{ company.contact_person|default:'' }}{% else %}{{ form_data.contact_person|default:'' }}{% endif %}">
                 </div>
                 <div class="col-md-4">
-                    <label class="form-label fw-semibold">Email</label>
-                    <input type="email" name="email" class="form-control" value="{{ company.email|default:'' }}">
+                    <label class="form-label fw-semibold">Company Contact Email <small class="text-muted">(Not a login)</small></label>
+                    <input type="email" name="email" class="form-control" value="{% if company %}{{ company.email|default:'' }}{% else %}{{ form_data.email|default:'' }}{% endif %}">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Phone Number</label>
-                    <input type="text" name="phone" class="form-control" value="{{ company.phone|default:'' }}">
+                    <input type="text" name="phone" class="form-control" value="{% if company %}{{ company.phone|default:'' }}{% else %}{{ form_data.phone|default:'' }}{% endif %}">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">GST Number (Optional)</label>
-                    <input type="text" name="gst_number" class="form-control" value="{{ company.gst_number|default:'' }}">
+                    <input type="text" name="gst_number" class="form-control" value="{% if company %}{{ company.gst_number|default:'' }}{% else %}{{ form_data.gst_number|default:'' }}{% endif %}">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Registration Number (Optional)</label>
-                    <input type="text" name="registration_number" class="form-control" value="{{ company.registration_number|default:'' }}">
+                    <input type="text" name="registration_number" class="form-control" value="{% if company %}{{ company.registration_number|default:'' }}{% else %}{{ form_data.registration_number|default:'' }}{% endif %}">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Status</label>
                     <select name="status" class="form-select">
-                        <option value="active" {% if not company or company.status == 'active' %}selected{% endif %}>Active</option>
-                        <option value="inactive" {% if company and company.status == 'inactive' %}selected{% endif %}>Inactive</option>
+                        <option value="active" {% if company and company.status == 'active' or not company and form_data.status != 'inactive' %}selected{% endif %}>Active</option>
+                        <option value="inactive" {% if company and company.status == 'inactive' or not company and form_data.status == 'inactive' %}selected{% endif %}>Inactive</option>
                     </select>
                 </div>
                 <div class="col-md-8">
                     <label class="form-label fw-semibold">Address</label>
-                    <textarea name="address" rows="2" class="form-control">{{ company.address|default:'' }}</textarea>
+                    <textarea name="address" rows="2" class="form-control">{% if company %}{{ company.address|default:'' }}{% else %}{{ form_data.address|default:'' }}{% endif %}</textarea>
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Company Logo</label>
@@ -59,15 +59,16 @@
 
             {% if not company %}
             <hr class="my-4">
-            <h5 class="fw-bold mb-3">Initial Company Admin Account (Optional)</h5>
+            <h5 class="fw-bold mb-1">Initial Company Admin Account (Optional)</h5>
+            <p class="text-muted small mb-3">Creates a single login account for this company's primary admin (Company Profile itself is not a login).</p>
             <div class="row g-3">
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Admin Name</label>
-                    <input type="text" name="admin_name" class="form-control" placeholder="Company Admin">
+                    <input type="text" name="admin_name" class="form-control" value="{{ form_data.admin_name|default:'' }}" placeholder="Company Admin">
                 </div>
                 <div class="col-md-4">
-                    <label class="form-label fw-semibold">Admin Email</label>
-                    <input type="email" name="admin_email" class="form-control" placeholder="admin@company.com">
+                    <label class="form-label fw-semibold">Admin Login Email</label>
+                    <input type="email" name="admin_email" class="form-control" value="{{ form_data.admin_email|default:'' }}" placeholder="admin@company.com">
                 </div>
                 <div class="col-md-4">
                     <label class="form-label fw-semibold">Admin Password</label>
@@ -77,7 +78,7 @@
             {% endif %}
 
             <div class="mt-4">
-                <button type="submit" class="btn btn-warning text-white fw-semibold px-4">
+                <button type="submit" class="btn btn-warning text-white fw-semibold px-4" onclick="this.form.requestSubmit ? null : null">
                     {% if company %}Update Company{% else %}Create Company{% endif %}
                 </button>
             </div>

@@ -7,6 +7,7 @@ from django.contrib import messages
 from django.conf import settings
 from django.db.models import Sum
 from apps.authentication.decorators import admin_required
+from apps.authentication.tenant import get_session_company_id
 from apps.expenses.models import ExpenseCategory, Expense
 from apps.employees.models import Employee
 from apps.masters.models import SMTPConfiguration
@@ -43,7 +44,7 @@ def send_status_email(employee, amount, status, rejection_reason):
     if not employee or not employee.email:
         return
     try:
-        smtp = SMTPConfiguration.objects.first()
+        smtp = SMTPConfiguration.objects.filter(company_id=employee.company_id).first()
         if not smtp:
             return
 
@@ -78,7 +79,7 @@ def send_status_email(employee, amount, status, rejection_reason):
 # ==========================================
 @admin_required
 def expense_categories_index(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     categories = ExpenseCategory.objects.filter(company_id=company_id).order_by('-id')
     return render(request, 'admin/expenses/expensecategory.html', {
         'expenseCategories': categories,
@@ -87,6 +88,7 @@ def expense_categories_index(request):
 
 @admin_required
 def expense_category_store(request):
+    company_id = get_session_company_id(request)
     if request.method == 'POST':
         name = request.POST.get('category_name', '').strip()
         if not name:
@@ -95,7 +97,7 @@ def expense_category_store(request):
 
         ExpenseCategory.objects.create(
             category_name=name,
-            company_id=request.session.get('company_id', 1),
+            company_id=company_id,
         )
         messages.success(request, 'Expense category added successfully.')
     return redirect('admin_expense_categories_index')
@@ -103,7 +105,8 @@ def expense_category_store(request):
 
 @admin_required
 def expense_category_update(request, id):
-    category = get_object_or_404(ExpenseCategory, id=id)
+    company_id = get_session_company_id(request)
+    category = get_object_or_404(ExpenseCategory, id=id, company_id=company_id)
     if request.method == 'POST':
         name = request.POST.get('category_name', '').strip()
         if not name:
@@ -118,7 +121,8 @@ def expense_category_update(request, id):
 
 @admin_required
 def expense_category_destroy(request, id):
-    category = get_object_or_404(ExpenseCategory, id=id)
+    company_id = get_session_company_id(request)
+    category = get_object_or_404(ExpenseCategory, id=id, company_id=company_id)
     category.delete()
     messages.success(request, 'Expense category deleted successfully.')
     return redirect('admin_expense_categories_index')
@@ -129,11 +133,11 @@ def expense_category_destroy(request, id):
 # ==========================================
 @admin_required
 def employee_expenses(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     search = request.GET.get('search', '').strip().lower()
 
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    cats_map = {c.id: c.category_name for c in ExpenseCategory.objects.all()}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    cats_map = {c.id: c.category_name for c in ExpenseCategory.objects.filter(company_id=company_id)}
 
     qs = Expense.objects.filter(company_id=company_id, status='pending').order_by('-date', '-id')
     expenses = []
@@ -162,7 +166,8 @@ def employee_expenses(request):
 
 @admin_required
 def update_expense_status(request, id):
-    expense = get_object_or_404(Expense, id=id)
+    company_id = get_session_company_id(request)
+    expense = get_object_or_404(Expense, id=id, company_id=company_id)
     if request.method == 'POST':
         status = request.POST.get('status', 'pending')
         rejection_reason = request.POST.get('rejection_reason', '')
@@ -172,7 +177,7 @@ def update_expense_status(request, id):
         expense.save()
 
         # Send Notifications
-        employee = Employee.objects.filter(id=expense.employee_id).first()
+        employee = Employee.objects.filter(id=expense.employee_id, company_id=company_id).first()
         if employee:
             # 1. FCM Push Notification
             title = f"Expense {status.capitalize()}"
@@ -193,16 +198,16 @@ def update_expense_status(request, id):
 # ==========================================
 @admin_required
 def expense_report(request):
-    company_id = request.session.get('company_id', 1)
+    company_id = get_session_company_id(request)
     employee_filter = request.GET.get('employee')
     status_filter = request.GET.get('status')
     project_filter = request.GET.get('project_id')
 
     qs = Expense.objects.filter(company_id=company_id).order_by('-date', '-id')
 
-    emps_map = {e.id: e.name for e in Employee.objects.all()}
-    cats_map = {c.id: c.category_name for c in ExpenseCategory.objects.all()}
-    projs_map = {p.id: p.client_name for p in Project.objects.all()}
+    emps_map = {e.id: e.name for e in Employee.objects.filter(company_id=company_id)}
+    cats_map = {c.id: c.category_name for c in ExpenseCategory.objects.filter(company_id=company_id)}
+    projs_map = {p.id: p.client_name for p in Project.objects.filter(company_id=company_id)}
 
     if status_filter:
         qs = qs.filter(status=status_filter)
@@ -233,7 +238,7 @@ def expense_report(request):
         })
 
     employees = Employee.objects.filter(company_id=company_id).order_by('name')
-    projects = Project.objects.order_by('client_name')
+    projects = Project.objects.filter(company_id=company_id).order_by('client_name')
     status_options = ['pending', 'approved', 'rejected']
 
     return render(request, 'admin/expenses/expensereport.html', {

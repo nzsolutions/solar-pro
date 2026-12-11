@@ -1,0 +1,50 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Inspect Form: {{ form_obj.form_name }} - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">Inspect Company Form: {{ form_obj.form_name }}</h3>
+        <p class="text-muted mb-0">
+            Company: <strong>{% if company %}{{ company.name }} ({{ company.code }}){% else %}Company #{{ form_obj.company_id }}{% endif %}</strong>
+        </p>
+    </div>
+    <a href="{% url 'superadmin_dynamic_forms' %}?company_id={{ form_obj.company_id }}" class="btn btn-outline-secondary">Back</a>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm"><div class="card-body">
+            <div class="small text-muted">Form Version</div>
+            <div class="fs-5 fw-bold">v{{ form_obj.version|default:"1" }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm"><div class="card-body">
+            <div class="small text-muted">Source Template</div>
+            <div class="fs-5 fw-bold">
+                {% if form_obj.source_template_id %}#{{ form_obj.source_template_id }} (v{{ form_obj.source_template_version|default:"1" }}){% else %}Custom{% endif %}
+            </div>
+        </div></div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm"><div class="card-body">
+            <div class="small text-muted">Total Submissions</div>
+            <div class="fs-5 fw-bold">{{ submission_count }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-3">
+        <div class="card border-0 shadow-sm"><div class="card-body">
+            <div class="small text-muted">Status</div>
+            <div class="fs-5 fw-bold">{% if form_obj.is_active %}Active{% else %}Inactive{% endif %}</div>
+        </div></div>
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-header bg-white fw-bold">Form Schema JSON</div>
+    <div class="card-body">
+        <pre class="bg-light p-3 rounded border mb-0" style="max-height: 500px; overflow: auto;">{{ schema_json }}</pre>
+    </div>
+</div>
+{% endblock %}

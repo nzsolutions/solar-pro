@@ -1,0 +1,43 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Assign Template: {{ template.name }} - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">Assign Global Template: {{ template.name }} <span class="badge bg-info-subtle text-info">v{{ template.version }}</span></h3>
+        <p class="text-muted mb-0">Creates independent form copies for selected active companies. Already assigned companies are skipped to prevent duplicates.</p>
+    </div>
+    <a href="{% url 'superadmin_dynamic_forms' %}" class="btn btn-outline-secondary">Back</a>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-body p-4">
+        <form method="post">
+            {% csrf_token %}
+            <h6 class="fw-bold mb-3">Select Target Companies</h6>
+            <div class="list-group mb-4">
+                {% for row in company_rows %}
+                <label class="list-group-item d-flex justify-content-between align-items-center">
+                    <div>
+                        <input class="form-check-input me-2" type="checkbox" name="company_ids" value="{{ row.company.id }}"
+                               {% if row.existing_form %}disabled{% endif %}>
+                        <span class="fw-semibold">{{ row.company.name }}</span>
+                        <small class="text-muted ms-1"><code>{{ row.company.code }}</code></small>
+                    </div>
+                    {% if row.existing_form %}
+                    <span class="badge bg-success-subtle text-success">
+                        Already Assigned (Form #{{ row.existing_form.id }}, v{{ row.existing_form.source_template_version|default:"1" }})
+                    </span>
+                    {% else %}
+                    <span class="badge bg-light text-secondary border">Available</span>
+                    {% endif %}
+                </label>
+                {% empty %}
+                <div class="text-muted">No active companies found.</div>
+                {% endfor %}
+            </div>
+            <button type="submit" class="btn btn-warning text-white fw-semibold px-4">Assign to Selected Companies</button>
+        </form>
+    </div>
+</div>
+{% endblock %}
