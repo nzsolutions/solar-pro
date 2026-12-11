@@ -113,6 +113,7 @@ class SMTPConfiguration(models.Model):
 
 class AccessControl(models.Model):
     id = models.BigAutoField(primary_key=True)
+    company_id = models.IntegerField(default=1, db_index=True)
     role_id = models.IntegerField()  # maps to designation_master.id
     menu_key = models.CharField(max_length=100)
     permissions = models.JSONField(default=dict, blank=True)
@@ -124,7 +125,7 @@ class AccessControl(models.Model):
         managed = True
 
     def __str__(self):
-        return f"Role {self.role_id} - {self.menu_key}"
+        return f"Company {self.company_id} - Role {self.role_id} - {self.menu_key}"
 
 
 
@@ -154,7 +155,7 @@ class ActivityMaster(models.Model):
     ]
 
     id = models.BigAutoField(primary_key=True)
-    activity_title = models.CharField(max_length=255, unique=True)
+    activity_title = models.CharField(max_length=255)
     activity_category = models.CharField(max_length=100, choices=CATEGORY_CHOICES, default='Maintenance')
     description = models.TextField(blank=True, null=True)
     default_frequency = models.CharField(max_length=50, choices=FREQUENCY_CHOICES, default='Monthly')
@@ -178,6 +179,12 @@ class ActivityMaster(models.Model):
         db_table = 'activity_master'
         managed = True
         ordering = ['-id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['company_id', 'activity_title'],
+                name='unique_activity_title_per_company',
+            )
+        ]
 
     def __str__(self):
         return self.activity_title

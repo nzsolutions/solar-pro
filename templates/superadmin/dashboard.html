@@ -1,0 +1,105 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Super Admin Dashboard - SolarPro{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">Super Admin Dashboard</h3>
+        <p class="text-muted mb-0">System-wide multi-company overview and usage statistics</p>
+    </div>
+    <a href="{% url 'superadmin_company_create' %}" class="btn btn-warning text-white fw-semibold">
+        <i class="bi bi-plus-lg"></i> Add Company
+    </a>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Total Companies</div>
+            <div class="fs-3 fw-bold mt-1">{{ total_companies }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Active Companies</div>
+            <div class="fs-3 fw-bold text-success mt-1">{{ active_companies }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Inactive Companies</div>
+            <div class="fs-3 fw-bold text-danger mt-1">{{ inactive_companies }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Total Sites</div>
+            <div class="fs-3 fw-bold mt-1">{{ total_sites }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Total Projects</div>
+            <div class="fs-3 fw-bold mt-1">{{ total_projects }}</div>
+        </div></div>
+    </div>
+    <div class="col-md-4 col-xl-2">
+        <div class="card border-0 shadow-sm h-100"><div class="card-body">
+            <div class="text-muted small fw-semibold">Total Employees</div>
+            <div class="fs-3 fw-bold mt-1">{{ total_employees }}</div>
+        </div></div>
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-header bg-white py-3 d-flex justify-content-between align-items-center">
+        <h5 class="mb-0 fw-bold">Registered Companies</h5>
+        <a href="{% url 'superadmin_companies' %}" class="btn btn-sm btn-outline-secondary">View All</a>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>ID</th>
+                    <th>Company</th>
+                    <th>Code</th>
+                    <th>Status</th>
+                    <th>Admins</th>
+                    <th>Sites</th>
+                    <th>Projects</th>
+                    <th>Employees</th>
+                    <th>Forms</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in company_rows %}
+                <tr>
+                    <td>#{{ row.company.id }}</td>
+                    <td class="fw-semibold">{{ row.company.name }}</td>
+                    <td><code>{{ row.company.code }}</code></td>
+                    <td>
+                        {% if row.company.status == 'active' %}
+                            <span class="badge bg-success-subtle text-success">Active</span>
+                        {% else %}
+                            <span class="badge bg-danger-subtle text-danger">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ row.admins }}</td>
+                    <td>{{ row.sites }}</td>
+                    <td>{{ row.projects }}</td>
+                    <td>{{ row.employees }}</td>
+                    <td>{{ row.forms }}</td>
+                    <td>
+                        <a href="{% url 'superadmin_company_detail' row.company.id %}" class="btn btn-sm btn-outline-primary">Details</a>
+                        <a href="{% url 'superadmin_access_control' %}?company_id={{ row.company.id }}" class="btn btn-sm btn-outline-secondary">Access</a>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="10" class="text-center text-muted py-4">No companies registered yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

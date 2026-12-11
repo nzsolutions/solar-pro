@@ -1,0 +1,50 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}{% if admin_obj %}Edit{% else %}Create{% endif %} Company Admin - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h3 class="fw-bold mb-0">{% if admin_obj %}Edit Company Admin{% else %}Create Company Admin{% endif %}</h3>
+    <a href="{% url 'superadmin_company_admins' %}" class="btn btn-outline-secondary">Back</a>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-body p-4">
+        <form method="post">
+            {% csrf_token %}
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Company *</label>
+                    <select name="company_id" class="form-select" required>
+                        <option value="">-- Select Company --</option>
+                        {% for c in companies %}
+                        <option value="{{ c.id }}" {% if admin_obj and admin_obj.company_id == c.id %}selected{% endif %}>{{ c.name }} ({{ c.code }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Admin Name</label>
+                    <input type="text" name="name" class="form-control" value="{{ admin_obj.name|default:'' }}">
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Email *</label>
+                    <input type="email" name="email" class="form-control" value="{{ admin_obj.email|default:'' }}" required>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Password {% if admin_obj %}(Leave blank to keep current){% else %}*{% endif %}</label>
+                    <input type="password" name="password" class="form-control" {% if not admin_obj %}required{% endif %}>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Status</label>
+                    <select name="status" class="form-select">
+                        <option value="active" {% if not admin_obj or admin_obj.status == 'active' %}selected{% endif %}>Active</option>
+                        <option value="inactive" {% if admin_obj and admin_obj.status == 'inactive' %}selected{% endif %}>Inactive</option>
+                    </select>
+                </div>
+            </div>
+            <div class="mt-4">
+                <button type="submit" class="btn btn-warning text-white fw-semibold px-4">Save Company Admin</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

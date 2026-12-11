@@ -1,0 +1,56 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Company Configuration Overview - Super Admin{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h3 class="fw-bold mb-1">Company Configuration Overview</h3>
+    <p class="text-muted mb-0">Summary of module access and dynamic form settings per company</p>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Company</th>
+                    <th>Status</th>
+                    <th>Enabled Modules</th>
+                    <th>Dynamic Forms</th>
+                    <th>Allowed Field Types</th>
+                    <th>Quick Configure</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in rows %}
+                <tr>
+                    <td>
+                        <div class="fw-semibold">{{ r.company.name }}</div>
+                        <small class="text-muted"><code>{{ r.company.code }}</code></small>
+                    </td>
+                    <td>
+                        {% if r.company.status == 'active' %}
+                            <span class="badge bg-success">Active</span>
+                        {% else %}
+                            <span class="badge bg-danger">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ r.enabled_modules }} / {{ r.total_modules }}</td>
+                    <td>
+                        {% if r.df_enabled %}
+                            <span class="badge bg-success-subtle text-success">Enabled</span>
+                        {% else %}
+                            <span class="badge bg-danger-subtle text-danger">Disabled</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ r.field_types_count }} types</td>
+                    <td>
+                        <a href="{% url 'superadmin_access_control' %}?company_id={{ r.company.id }}" class="btn btn-sm btn-outline-primary">Access Control</a>
+                        <a href="{% url 'superadmin_dynamic_forms' %}?company_id={{ r.company.id }}" class="btn btn-sm btn-outline-secondary">Dynamic Forms</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

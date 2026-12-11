@@ -8,6 +8,9 @@ class DynamicForm(models.Model):
     description = models.TextField(null=True, blank=True)
     project_ids = models.JSONField(default=list, blank=True)  # JSON array of project IDs
     form_schema = models.JSONField(default=dict)  # sections, rows, columns
+    version = models.PositiveIntegerField(default=1)
+    source_template_id = models.IntegerField(null=True, blank=True)
+    source_template_version = models.PositiveIntegerField(null=True, blank=True)
     is_active = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True, null=True, blank=True)
@@ -24,6 +27,8 @@ class FormSubmission(models.Model):
     id = models.BigAutoField(primary_key=True)
     company_id = models.IntegerField(default=1)
     form_id = models.IntegerField()  # maps to dynamic_forms.id
+    form_version = models.PositiveIntegerField(default=1)
+    form_schema_snapshot = models.JSONField(default=dict, blank=True)
     project_id = models.IntegerField(null=True, blank=True)
     emp_id = models.IntegerField()  # maps to employees.id
     submission_data = models.JSONField(default=dict)

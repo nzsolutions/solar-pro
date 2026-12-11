@@ -1,0 +1,87 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}Companies - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h3 class="fw-bold mb-1">Company Management</h3>
+        <p class="text-muted mb-0">Manage registered tenant companies</p>
+    </div>
+    <a href="{% url 'superadmin_company_create' %}" class="btn btn-warning text-white fw-semibold">
+        <i class="bi bi-plus-lg"></i> Create Company
+    </a>
+</div>
+
+<div class="card border-0 shadow-sm mb-3">
+    <div class="card-body">
+        <form method="get" class="row g-2 align-items-center">
+            <div class="col-md-5">
+                <input type="text" name="search" value="{{ search }}" class="form-control" placeholder="Search by company name or code...">
+            </div>
+            <div class="col-md-3">
+                <select name="status" class="form-select">
+                    <option value="">All Statuses</option>
+                    <option value="active" {% if status_filter == 'active' %}selected{% endif %}>Active</option>
+                    <option value="inactive" {% if status_filter == 'inactive' %}selected{% endif %}>Inactive</option>
+                </select>
+            </div>
+            <div class="col-md-2">
+                <button type="submit" class="btn btn-dark w-100">Filter</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>ID</th>
+                    <th>Name</th>
+                    <th>Code</th>
+                    <th>Contact</th>
+                    <th>Email / Phone</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for c in companies %}
+                <tr>
+                    <td>#{{ c.id }}</td>
+                    <td class="fw-semibold">{{ c.name }}</td>
+                    <td><code>{{ c.code }}</code></td>
+                    <td>{{ c.contact_person|default:"-" }}</td>
+                    <td>
+                        <div>{{ c.email|default:"-" }}</div>
+                        <small class="text-muted">{{ c.phone|default:"" }}</small>
+                    </td>
+                    <td>
+                        {% if c.status == 'active' %}
+                            <span class="badge bg-success">Active</span>
+                        {% else %}
+                            <span class="badge bg-danger">Inactive</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <div class="d-flex gap-1">
+                            <a href="{% url 'superadmin_company_detail' c.id %}" class="btn btn-sm btn-outline-primary">View</a>
+                            <a href="{% url 'superadmin_company_edit' c.id %}" class="btn btn-sm btn-outline-secondary">Edit</a>
+                            <form method="post" action="{% url 'superadmin_company_toggle_status' c.id %}" class="d-inline">
+                                {% csrf_token %}
+                                <button type="submit" class="btn btn-sm btn-outline-{% if c.status == 'active' %}danger{% else %}success{% endif %}">
+                                    {% if c.status == 'active' %}Deactivate{% else %}Activate{% endif %}
+                                </button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="7" class="text-center py-4 text-muted">No companies found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

@@ -3,6 +3,7 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 from django.views.generic.base import RedirectView
+from apps.authentication.media_views import protected_media_serve
 
 urlpatterns = [
     # Root redirect to login
@@ -10,6 +11,12 @@ urlpatterns = [
 
     # Django built-in admin site
     path('django-admin/', admin.site.urls),
+
+    # Protected media serving (enforces company isolation)
+    path('media/<path:file_path>', protected_media_serve, name='protected_media_serve'),
+
+    # Super Admin Module
+    path('', include('apps.superadmin.urls')),
 
     # Web Modules
     path('', include('apps.authentication.urls')),
@@ -26,5 +33,4 @@ urlpatterns = [
 ]
 
 if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
     urlpatterns += static(settings.STATIC_URL, document_root=settings.STATICFILES_DIRS[0])

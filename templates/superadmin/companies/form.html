@@ -1,0 +1,87 @@
+{% extends 'superadmin/layout.html' %}
+{% block title %}{% if company %}Edit{% else %}Create{% endif %} Company - Super Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <h3 class="fw-bold mb-0">{% if company %}Edit Company: {{ company.name }}{% else %}Create New Company{% endif %}</h3>
+    <a href="{% url 'superadmin_companies' %}" class="btn btn-outline-secondary">Back to Companies</a>
+</div>
+
+<div class="card border-0 shadow-sm">
+    <div class="card-body p-4">
+        <form method="post" enctype="multipart/form-data">
+            {% csrf_token %}
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Company Name *</label>
+                    <input type="text" name="name" class="form-control" value="{{ company.name|default:'' }}" required>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label fw-semibold">Company Code / Slug *</label>
+                    <input type="text" name="code" class="form-control" value="{{ company.code|default:'' }}" placeholder="auto-generated if blank">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Contact Person</label>
+                    <input type="text" name="contact_person" class="form-control" value="{{ company.contact_person|default:'' }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Email</label>
+                    <input type="email" name="email" class="form-control" value="{{ company.email|default:'' }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Phone Number</label>
+                    <input type="text" name="phone" class="form-control" value="{{ company.phone|default:'' }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">GST Number (Optional)</label>
+                    <input type="text" name="gst_number" class="form-control" value="{{ company.gst_number|default:'' }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Registration Number (Optional)</label>
+                    <input type="text" name="registration_number" class="form-control" value="{{ company.registration_number|default:'' }}">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Status</label>
+                    <select name="status" class="form-select">
+                        <option value="active" {% if not company or company.status == 'active' %}selected{% endif %}>Active</option>
+                        <option value="inactive" {% if company and company.status == 'inactive' %}selected{% endif %}>Inactive</option>
+                    </select>
+                </div>
+                <div class="col-md-8">
+                    <label class="form-label fw-semibold">Address</label>
+                    <textarea name="address" rows="2" class="form-control">{{ company.address|default:'' }}</textarea>
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Company Logo</label>
+                    <input type="file" name="logo" class="form-control" accept="image/*">
+                </div>
+            </div>
+
+            {% if not company %}
+            <hr class="my-4">
+            <h5 class="fw-bold mb-3">Initial Company Admin Account (Optional)</h5>
+            <div class="row g-3">
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Admin Name</label>
+                    <input type="text" name="admin_name" class="form-control" placeholder="Company Admin">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Admin Email</label>
+                    <input type="email" name="admin_email" class="form-control" placeholder="admin@company.com">
+                </div>
+                <div class="col-md-4">
+                    <label class="form-label fw-semibold">Admin Password</label>
+                    <input type="password" name="admin_password" class="form-control" placeholder="Set initial password">
+                </div>
+            </div>
+            {% endif %}
+
+            <div class="mt-4">
+                <button type="submit" class="btn btn-warning text-white fw-semibold px-4">
+                    {% if company %}Update Company{% else %}Create Company{% endif %}
+                </button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
